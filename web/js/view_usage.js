@@ -204,7 +204,7 @@ export async function renderUsage(root, ctx) {
   const paneNodes = {
     overview: el("div", {}, [
       panel("用量概览", [
-        el("p", { class: "muted", text: "卡片与趋势都来自日汇总表；P95 为按耗时直方图估算。" }),
+        el("p", { class: "muted", text: "卡片与趋势都来自日汇总表；P95 为按耗时直方图估算。趋势左轴为请求数，右轴为毫秒耗时。" }),
       ], overviewButton),
       kpiBox,
       panel("趋势（请求数 / P95 耗时 / 首块耗时）", [chartCanvas]),
@@ -617,10 +617,11 @@ function drawTrend(canvas, series) {
   const points = series.items || [];
   const labels = points.map((point) => String((point.values || {}).day || point.bucket || "").slice(-5));
 
+  // 请求数走左轴，两个毫秒耗时走右轴：量级差太大，同轴会把请求数压平
   lineChart(canvas, labels, [
     { label: "请求数", values: points.map((point) => point.requests) },
-    { label: "P95 耗时(ms)", values: points.map((point) => point.p95_duration_ms) },
-    { label: "首块耗时(ms)", values: points.map((point) => point.avg_ttft_ms) },
+    { label: "P95 耗时(ms)", values: points.map((point) => point.p95_duration_ms), axis: "right" },
+    { label: "首块耗时(ms)", values: points.map((point) => point.avg_ttft_ms), axis: "right" },
   ]);
 }
 

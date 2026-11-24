@@ -138,7 +138,7 @@ export async function renderAudit(root, ctx) {
         control("排序", aggregateSort),
         control("曲线粒度", trendBucket),
       ]),
-      el("p", { class: "muted", text: "这里的 P95 是明细精确值；「用量与性能」页的维度汇总是直方图估算值。沿用上方日期范围、用户、平台、模型；结局 / 请求 ID 不参与聚合。" }),
+      el("p", { class: "muted", text: "这里的 P95 是明细精确值；「用量与性能」页的维度汇总是直方图估算值。趋势左轴为请求数，右轴为毫秒耗时。沿用上方日期范围、用户、平台、模型；结局 / 请求 ID 不参与聚合。" }),
       aggregateCanvas,
       aggregateBox,
     ], aggregateButton),
@@ -339,10 +339,11 @@ function drawAggregateTrend(canvas, series) {
   const points = series.points || [];
   const labels = points.map((point) => point.bucket.slice(-5));
 
+  // 请求数走左轴，两个毫秒耗时走右轴：量级差太大，同轴会把请求数压平
   lineChart(canvas, labels, [
     { label: "请求数", values: points.map((point) => point.requests) },
-    { label: "P95 耗时(ms)", values: points.map((point) => point.p95_duration_ms) },
-    { label: "首块耗时(ms)", values: points.map((point) => point.avg_ttft_ms) },
+    { label: "P95 耗时(ms)", values: points.map((point) => point.p95_duration_ms), axis: "right" },
+    { label: "首块耗时(ms)", values: points.map((point) => point.avg_ttft_ms), axis: "right" },
   ]);
 }
 
