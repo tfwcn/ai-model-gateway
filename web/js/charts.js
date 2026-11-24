@@ -5,6 +5,8 @@
  */
 
 const PADDING = { top: 14, right: 12, bottom: 22, left: 48 };
+// 右侧刻度轴要额外留宽，否则 "1.2k" 这类标签会贴到画布外
+const RIGHT_AXIS_WIDTH = 56;
 
 function setup(canvas) {
   const ratio = window.devicePixelRatio || 1;
@@ -27,33 +29,74 @@ function colors(canvas) {
     line: style.getPropertyValue("--line") || "#d8dce3",
     ink: style.getPropertyValue("--muted") || "#6b7280",
     accent: style.getPropertyValue("--accent") || "#2f6feb",
+    warn: style.getPropertyValue("--warn") || "#b26a00",
+    ok: style.getPropertyValue("--ok") || "#1a7f4b",
   };
 }
 
-function axis(ctx, box, palette, labels, maxValue) {
-  const plotW = box.width - PADDING.left - PADDING.right;
-  const plotH = box.height - PADDING.top - PADDING.bottom;
+// 多条线按顺序取色：默认用强调色、警告色、成功色，避免两条耗时线同色分不清
+const SERIES_COLORS = ["accent", "warn", "ok"];
 
+function seriesColor(palette, order) {
+  return palette[SERIES_COLORS[order % SERIES_COLORS.length]] || palette.accent;
+}
+
+/**
+ * 计算绘图区：带右轴时右留白要加宽，左右边距之外的区域才是曲线空间
+ */
+function plotArea(box, hasRightAxis) {
+  const right = hasRightAxis ? RIGHT_AXIS_WIDTH : PADDING.right;
+  return {
+    left: PADDING.left,
+    top: PADDING.top,
+    width: box.width - PADDING.left - right,
+    height: box.height - PADDING.top - PADDING.bottom,
+    rightEdge: box.width - right,
+  };
+}
+
+/**
+ * 画一条数值轴：左轴带横向网格与桶标签，右轴只画刻度和数值
+ *
+ * 同一个图表里两侧各用各的最大值，请求数与毫秒耗时不必挤在一个量级上。
+ */
+function axis(ctx, box, palette, labels, maxValue, plot, side = "left") {
   ctx.strokeStyle = palette.line;
   ctx.fillStyle = palette.ink;
   ctx.lineWidth = 1;
+  ctx.textAlign = "left";
 
-  // 横向网格 + 刻度
+  const isLeft = side === "left";
+
   for (let step = 0; step <= 4; step += 1) {
     const value = (maxValue * step) / 4;
-    const y = PADDING.top + plotH - (plotH * step) / 4;
+    const y = plot.top + plot.height - (plot.height * step) / 4;
+
+    if (isLeft) {
+      // 横向网格只画一次，避免左右轴各画一遍把线加深
+      ctx.beginPath();
+      ctx.moveTo(plot.left, y);
+      ctx.lineTo(plot.rightEdge, y);
+      ctx.stroke();
+      ctx.fillText(shortNumber(value), 6, y + 4);
+      continue;
+    }
+
+    // 右轴：数值贴在右侧边距里，并补一小段刻度线指回绘图区
     ctx.beginPath();
-    ctx.moveTo(PADDING.left, y);
-    ctx.lineTo(PADDING.left + plotW, y);
+    ctx.moveTo(plot.rightEdge, y);
+    ctx.lineTo(plot.rightEdge + 4, y);
     ctx.stroke();
-    ctx.fillText(shortNumber(value), 6, y + 4);
+    ctx.fillText(shortNumber(value), plot.rightEdge + 7, y + 4);
   }
+
+  if (!isLeft) return;
 
   // 稀疏的桶标签，避免挤成一团
   const stride = Math.max(1, Math.ceil(labels.length / 8));
   labels.forEach((label, index) => {
     if (index % stride !== 0) return;
-    const x = PADDING.left + (plotW * (index + 0.5)) / labels.length;
+    const x = plot.left + (plot.width * (index + 0.5)) / labels.length;
     ctx.fillText(label, x - 18, box.height - 6);
   });
 }
@@ -74,41 +117,49 @@ function shortNumber(value) {
 export function barChart(canvas, labels, values) {
   const box = setup(canvas);
   const palette = colors(canvas);
-  const plotW = box.width - PADDING.left - PADDING.right;
-  const plotH = box.height - PADDING.top - PADDING.bottom;
+  const plot = plotArea(box, false);
   const maxValue = Math.max(1, ...values.map((value) => Number(value) || 0));
 
-  axis(box.ctx, box, palette, labels, maxValue);
+  axis(box.ctx, box, palette, labels, maxValue, plot);
 
-  const slot = plotW / Math.max(1, values.length);
+  const slot = plot.width / Math.max(1, values.length);
   const barWidth = Math.max(2, slot * 0.6);
   box.ctx.fillStyle = palette.accent;
 
   values.forEach((value, index) => {
     const num = Number(value) || 0;
-    const height = (plotH * num) / maxValue;
-    const x = PADDING.left + slot * index + (slot - barWidth) / 2;
-    box.ctx.fillRect(x, PADDING.top + plotH - height, barWidth, height);
+    const height = (plot.height * num) / maxValue;
+    const x = plot.left + slot * index + (slot - barWidth) / 2;
+    box.ctx.fillRect(x, plot.top + plot.height - height, barWidth, height);
   });
 }
 
 /**
  * 折线图：可以叠加多条线（例如请求数与 P95 耗时）
  *
- * series: [{label, values:[...], color?}]
+ * series: [{label, values:[...], color?, axis?}]
+ * axis 为 "right" 的线走右轴，其余走左轴；两边各自按自己的最大值缩放，
+ * 这样「请求数」不会因为和毫秒耗时同轴而被压成一条直线。
  */
 export function lineChart(canvas, labels, series) {
   const box = setup(canvas);
   const palette = colors(canvas);
-  const plotW = box.width - PADDING.left - PADDING.right;
-  const plotH = box.height - PADDING.top - PADDING.bottom;
+  const hasRightAxis = series.some((item) => item.axis === "right");
+  const plot = plotArea(box, hasRightAxis);
 
-  const all = series.flatMap((item) => item.values.map((value) => Number(value) || 0));
-  const maxValue = Math.max(1, ...all);
-  axis(box.ctx, box, palette, labels, maxValue);
+  const maxOf = (list) => Math.max(
+    1,
+    ...list.flatMap((item) => item.values.map((value) => Number(value) || 0)),
+  );
+  const leftMax = maxOf(series.filter((item) => item.axis !== "right"));
+  const rightMax = maxOf(series.filter((item) => item.axis === "right"));
+
+  axis(box.ctx, box, palette, labels, leftMax, plot, "left");
+  if (hasRightAxis) axis(box.ctx, box, palette, labels, rightMax, plot, "right");
 
   series.forEach((item, order) => {
-    const stroke = item.color || (order === 0 ? palette.accent : palette.ink);
+    const maxValue = item.axis === "right" ? rightMax : leftMax;
+    const stroke = item.color || seriesColor(palette, order);
     box.ctx.strokeStyle = stroke;
     box.ctx.fillStyle = stroke;
     box.ctx.lineWidth = 2;
@@ -123,8 +174,8 @@ export function lineChart(canvas, labels, series) {
         started = false;
         return;
       }
-      const x = PADDING.left + (plotW * (index + 0.5)) / item.values.length;
-      const y = PADDING.top + plotH - (plotH * num) / maxValue;
+      const x = plot.left + (plot.width * (index + 0.5)) / item.values.length;
+      const y = plot.top + plot.height - (plot.height * num) / maxValue;
       if (!started) {
         box.ctx.beginPath();
         box.ctx.moveTo(x, y);
@@ -145,12 +196,16 @@ export function lineChart(canvas, labels, series) {
 }
 
 function legend(ctx, box, palette, series) {
+  const dualAxis = series.some((item) => item.axis === "right")
+    && series.some((item) => item.axis !== "right");
   let x = PADDING.left;
   series.forEach((item, order) => {
-    ctx.fillStyle = item.color || (order === 0 ? palette.accent : palette.ink);
+    // 双轴时把右轴系列标出来，避免读数时看错刻度
+    const label = dualAxis && item.axis === "right" ? `${item.label}（右轴）` : item.label;
+    ctx.fillStyle = item.color || seriesColor(palette, order);
     ctx.fillRect(x, 4, 8, 8);
     ctx.fillStyle = palette.ink;
-    ctx.fillText(item.label, x + 12, 12);
-    x += 12 + ctx.measureText(item.label).width + 18;
+    ctx.fillText(label, x + 12, 12);
+    x += 12 + ctx.measureText(label).width + 18;
   });
 }
