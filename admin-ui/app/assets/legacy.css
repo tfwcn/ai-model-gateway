@@ -786,6 +786,10 @@ pre.yaml {
 .agent-bootstrap {
   margin: auto;
   width: min(520px, calc(100vw - 32px));
+  /* 视口较小时对话框内部滚动，避免撑大页面 */
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--panel);
@@ -876,12 +880,11 @@ input:focus, select:focus, textarea:focus {
 .agent-layout > .panel:first-child {
   display: flex;
   flex-direction: column;
-  min-height: 640px;
 }
 .agent-layout > .panel:first-child .agent-messages {
-  flex: 1;
+  flex: 1 1 auto;
   max-height: none;
-  min-height: 420px;
+  overflow-y: auto;
   gap: 14px;
 }
 .agent-message {
@@ -971,6 +974,7 @@ input:focus, select:focus, textarea:focus {
 .agent-composer {
   display: flex;
   flex-direction: column;
+  flex: 0 0 auto;
   gap: 8px;
   border-top: 1px solid var(--line);
   padding-top: 10px;
@@ -1007,12 +1011,15 @@ input:focus, select:focus, textarea:focus {
 }
 .agent-status { margin-top: 0; min-height: 14px; }
 
-/* 对话区跟随视口：操作区收紧后，把高度让给消息阅读 */
+/* 对话区固定高度并跟随视口：长对话只在面板内部滚动，不再把整页撑高 */
 .agent-layout > .panel:first-child {
-  min-height: max(560px, calc(100vh - 210px));
+  height: max(560px, calc(100vh - 210px));
+  /* 移动端浏览器地址栏会占用视口高度，优先用 dvh */
+  height: max(560px, calc(100dvh - 210px));
+  min-height: 0;
 }
 .agent-layout > .panel:first-child .agent-messages {
-  min-height: 440px;
+  min-height: 0;
 }
 
 /* 图标按钮：文字收进 title，悬停显示说明；尺寸统一，避免各行按钮高低不齐 */
