@@ -27,6 +27,7 @@ from openai_proxy.core.config_version import (
     normalize_version,
     version_tuple,
 )
+from openai_proxy.core.passthrough_migration import PassthroughMigration
 from openai_proxy.core.plugin_registry import PluginRegistry
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ class ConfigMigrationManager:
         enabled: bool = True,
         dry_run: bool = False,
         pluginize_enabled: bool = True,
+        passthrough_dir: str = "data/passthrough",
     ):
         self.config_file = config_file
         self.registry = registry or PluginRegistry.from_env()
@@ -90,6 +92,7 @@ class ConfigMigrationManager:
         self.enabled = enabled
         self.dry_run = dry_run
         self.pluginize_enabled = pluginize_enabled
+        self.passthrough_migration = PassthroughMigration(directory=passthrough_dir)
 
     @classmethod
     def from_env(cls, config_file: str = "models.yaml", registry: Optional[PluginRegistry] = None):
@@ -105,6 +108,7 @@ class ConfigMigrationManager:
             enabled=settings.get("migrations.enabled"),
             dry_run=settings.get("migrations.dry_run"),
             pluginize_enabled=settings.get("migrations.pluginize_enabled"),
+            passthrough_dir=settings.get("passthrough_dir"),
         )
 
     def migrate(self) -> MigrationResult:
@@ -160,6 +164,11 @@ class ConfigMigrationManager:
         if self.pluginize_enabled:
             self._pluginize_platforms(document, result)
         self._compact_plugin_registrations(document, result)
+
+        # 透传路由：把 models.yaml 的旧段拆到 data/passthrough/<路由名>.yaml
+        passthrough_result = self.passthrough_migration.migrate(document, dry_run=self.dry_run)
+        result.changes.extend(passthrough_result.changes)
+        result.warnings.extend(passthrough_result.warnings)
 
         if not result.changes:
             logger.info(result.summary())
