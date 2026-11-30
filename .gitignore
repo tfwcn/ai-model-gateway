@@ -1,6 +1,8 @@
 models.yaml
 venv/
 .venv/
+# start.sh 自动下载的 Node 运行时
+.tools/
 .env
 .env.local
 .env.*.local
