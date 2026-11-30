@@ -1,6 +1,6 @@
 # 🤖 AI Model Gateway v2.0.0
 
-![AI Model Gateway](docs/screenshots/agent-chat.png)
+![AI Model Gateway](docs/img.png)
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
