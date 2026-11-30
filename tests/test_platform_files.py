@@ -70,6 +70,17 @@ def test_保存平台字段并备份(tmp_path):
 
 
 @pytest.mark.unit
+def test_删除平台文件并备份(tmp_path):
+    store, platform_file = _store(tmp_path)
+
+    result = store.delete("example-platform")
+
+    assert result["removed"] is True
+    assert not platform_file.exists()
+    assert os.path.isfile(result["backup"])
+
+
+@pytest.mark.unit
 def test_版本不匹配拒绝写入(tmp_path):
     store, platform_file = _store(tmp_path)
 

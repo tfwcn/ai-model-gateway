@@ -5,7 +5,9 @@
 """
 import hashlib
 import os
+import shutil
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from io import StringIO
 from typing import Any, Dict, List, Optional
 
@@ -31,7 +33,7 @@ class PlatformFileInfo:
 
 
 # 单个平台文件只接受平台级与模型级补丁
-_ALLOWED_OPS = {
+PLATFORM_FILE_OPS = frozenset({
     "set_platform_field",
     "unset_platform_field",
     "set_platform_plugin",
@@ -40,7 +42,7 @@ _ALLOWED_OPS = {
     "remove_model",
     "set_model_field",
     "unset_model_field",
-}
+})
 
 
 class PlatformFileStore:
@@ -83,6 +85,17 @@ class PlatformFileStore:
     ) -> Dict[str, Any]:
         """应用补丁并原子写回 platform.yaml（写前自动备份）"""
         return self._apply(platform, ops, version, write=True, note=note)
+
+    def delete(self, platform: str, note: str = "") -> Dict[str, Any]:
+        """删除平台的 platform.yaml（先备份），保留插件代码文件"""
+        info = self._require(platform)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        destination = os.path.join(self.backup_dir, info.name, stamp)
+        os.makedirs(destination, exist_ok=True)
+        backup = os.path.join(destination, "platform.yaml")
+        shutil.copy2(info.path, backup)
+        os.unlink(info.path)
+        return {"name": info.name, "removed": True, "backup": backup, "note": note}
 
     # ---------- 内部：定位 ----------
 
@@ -259,7 +272,7 @@ class PlatformFileStore:
         """平台文件只允许操作自己，避免误改 models.yaml 的顶层结构"""
         for op in ops:
             name = str(op.get("op") or "")
-            if name not in _ALLOWED_OPS:
+            if name not in PLATFORM_FILE_OPS:
                 raise ValueError(f"平台配置文件不支持操作: {name}")
             target = str(op.get("platform") or "").strip()
             if target and target != platform:

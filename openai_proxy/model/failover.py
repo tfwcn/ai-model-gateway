@@ -951,33 +951,32 @@ class ModelFailoverManager:
         result: Dict[str, List[ModelConfig]] = {}
         seen: set = set()
 
+        def add(platform: str, platform_models: List[ModelConfig]) -> None:
+            """只收集启用的模型；停用平台自然被跳过"""
+            for mc in platform_models:
+                if not mc.enabled or mc.name in seen:
+                    continue
+                result.setdefault(platform, []).append(mc)
+                seen.add(mc.name)
+
         for selector in selectors:
             if selector == "all":
                 for platform, platform_models in self.models.items():
-                    for mc in platform_models:
-                        key = mc.name
-                        if key not in seen:
-                            result.setdefault(platform, []).append(mc)
-                            seen.add(key)
+                    add(platform, platform_models)
             elif "|" in selector:
                 platform, model_part = selector.split("|", 1)
                 platform = platform.strip()
                 model_part = model_part.strip()
                 if platform in self.models:
-                    for mc in self.models[platform]:
-                        if mc.name == model_part or mc.model == model_part:
-                            key = mc.name
-                            if key not in seen:
-                                result.setdefault(platform, []).append(mc)
-                                seen.add(key)
+                    matched = [
+                        mc for mc in self.models[platform]
+                        if mc.name == model_part or mc.model == model_part
+                    ]
+                    add(platform, matched)
             else:
                 platform = selector.strip()
                 if platform in self.models:
-                    for mc in self.models[platform]:
-                        key = mc.name
-                        if key not in seen:
-                            result.setdefault(platform, []).append(mc)
-                            seen.add(key)
+                    add(platform, self.models[platform])
 
         return result
 
@@ -1023,6 +1022,13 @@ class ModelFailoverManager:
 
         for model_config in self.models[platform_name]:
             if model_config.name == model_name or model_config.model == model_name:
+                if not model_config.enabled:
+                    self._raise_client_error(
+                        f"模型 '{model_name}' 已停用",
+                        status=503,
+                        code="no_available_model",
+                        category="no_available_model",
+                    )
                 return model_config
 
         logger.error(f"DEBUG: 模型 '{model_name}' 在平台 '{platform_name}' 中未找到")
@@ -1055,7 +1061,12 @@ class ModelFailoverManager:
         if model_selector in self.all_aliases:
             platforms = self._collect_alias_models(model_selector)
             if not platforms:
-                self._raise_client_error(f"别名 '{model_selector}' 未匹配到任何模型")
+                self._raise_client_error(
+                    f"别名 '{model_selector}' 当前没有可用模型",
+                    status=503,
+                    code="no_available_model",
+                    category="no_available_model",
+                )
 
             result = await self._try_platforms_by_weight(platforms, request_data, is_stream=False, audit_ctx=audit_ctx)
             if result["success"]:
@@ -1138,7 +1149,12 @@ class ModelFailoverManager:
         if model_selector in self.all_aliases:
             platforms = self._collect_alias_models(model_selector)
             if not platforms:
-                self._raise_client_error(f"别名 '{model_selector}' 未匹配到任何模型")
+                self._raise_client_error(
+                    f"别名 '{model_selector}' 当前没有可用模型",
+                    status=503,
+                    code="no_available_model",
+                    category="no_available_model",
+                )
 
             result = await self._try_platforms_by_weight(platforms, request_data, is_stream=True, audit_ctx=audit_ctx)
             if result["success"]:
