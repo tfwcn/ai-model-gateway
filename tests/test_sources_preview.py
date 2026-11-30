@@ -60,6 +60,34 @@ def _service(tmp_path, code=PLUGIN):
 
 
 @pytest.mark.unit
+def test_数据源列表带模型清单与启用状态(tmp_path):
+    """管理台「当前数据源」要展示平台是否启用及下面有哪些模型"""
+    from openai_proxy.models import ModelConfig
+
+    service, _ = _service(tmp_path)
+    model = ModelConfig(
+        name="example-platform|model-a",
+        api_key="sk-test",
+        base_url="https://api.example.com/v1",
+        model="model-a",
+        enabled=False,
+    )
+    service.config_manager.current = ConfigSnapshot(
+        models={"example-platform": [model]},
+        platform_configs={
+            "example-platform": {"baseUrl": "https://api.example.com/v1", "enabled": False},
+        },
+    )
+
+    items = service.list_sources()["items"]
+
+    assert items[0]["platform"] == "example-platform"
+    assert items[0]["enabled"] is False
+    assert items[0]["model_count"] == 1
+    assert items[0]["models"] == [{"name": "example-platform|model-a", "model": "model-a", "enabled": False}]
+
+
+@pytest.mark.unit
 async def test_预览成功且不注册实例(tmp_path):
     service, manager = _service(tmp_path)
 

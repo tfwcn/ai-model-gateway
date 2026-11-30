@@ -8,6 +8,9 @@
 import { button, el, empty, fmtTime, iconButton, panel, select, textInput } from "./ui.js";
 import { fmtMessageTime, renderMarkdown } from "./markdown.js";
 
+/** 已经执行完的动作状态：再提示「重新发送指令」会误导用户 */
+const DONE_ACTION_STATUSES = new Set(["approved", "acknowledged"]);
+
 export async function renderAgent(root, ctx) {
   let activeController = null;
   // 流式渲染：delta 可能几十毫秒来一次，用 rAF 合并，避免每个 token 全量重建消息
@@ -645,11 +648,22 @@ export async function renderAgent(root, ctx) {
     // 历史消息里的动作如果已过期/已处理，补一条说明，别再让用户找确认按钮
     const stale = staleActions(message.content);
     if (stale.length) {
-      children.push(el("div", { class: "agent-action-stale" }, [
-        el("strong", { text: "该动作已不可确认：" }),
-        el("span", { text: stale.map((item) => `${item.id}（${actionStatusLabel(item.status)}）`).join("、") }),
-        el("span", { text: "，如需继续请重新发送指令。" }),
-      ]));
+      const done = stale.filter((item) => DONE_ACTION_STATUSES.has(item.status));
+      const rejected = stale.filter((item) => item.status === "rejected");
+      const dead = stale.filter((item) => !DONE_ACTION_STATUSES.has(item.status) && item.status !== "rejected");
+      const idsOf = (items) => items.map((item) => `${item.id}（${actionStatusLabel(item.status)}）`).join("、");
+      const parts = [];
+      // 已经执行的动作不能提示「重新发送指令」，否则用户会以为停用没生效
+      if (done.length) {
+        parts.push(el("span", { text: `该动作已执行：${idsOf(done)}，无需再确认。` }));
+      }
+      if (rejected.length) {
+        parts.push(el("span", { text: `该动作已被拒绝：${idsOf(rejected)}，如需继续请重新发送指令。` }));
+      }
+      if (dead.length) {
+        parts.push(el("span", { text: `该动作已不可确认：${idsOf(dead)}，如需继续请重新发送指令。` }));
+      }
+      children.push(el("div", { class: "agent-action-stale" }, parts));
     }
     return el("div", { class: `agent-message ${role}` }, children);
   }
@@ -796,16 +810,47 @@ export async function renderAgent(root, ctx) {
     }));
   }
 
+  /**
+   * 数据源条目：折叠时也能看到启用状态与模型名，展开后看每个模型的明细
+   *
+   * 平台多、模型多时整块默认折叠，摘要一行给出「是否启用 + 有哪些模型」。
+   */
+  function renderSource(source) {
+    const plugin = source.plugin || {};
+    const models = Array.isArray(source.models) ? source.models : [];
+    const count = models.length || Number(source.model_count) || 0;
+    const enabled = source.enabled !== false;
+    const names = models.map((model) => model.model || model.name).filter(Boolean);
+
+    const summary = el("summary", {}, [
+      el("span", { class: "agent-source-head" }, [
+        el("span", { class: "agent-source-title", text: source.platform }),
+        el("span", { class: `chip ${enabled ? "ok" : "bad"}`, text: enabled ? "已启用" : "已停用" }),
+      ]),
+      el("span", { class: "muted agent-source-meta", text: `${plugin.source || "static"} · ${count} 个模型${names.length ? `：${names.join("、")}` : ""}` }),
+    ]);
+
+    const body = el("div", { class: "agent-source-body" }, [
+      source.has_plugin
+        ? el("div", { class: "muted" }, [el("span", { text: "插件：" }), el("code", { text: plugin.code || "-" })])
+        : el("div", { class: "muted", text: "静态模型" }),
+      models.length
+        ? el("ul", { class: "agent-source-models" }, models.map((model) => {
+          const on = model.enabled !== false;
+          return el("li", {}, [
+            el("span", { class: `chip ${on ? "ok" : "bad"}`, text: on ? "启用" : "停用" }),
+            el("code", { text: model.model || model.name || "-" }),
+          ]);
+        }))
+        : empty("没有可用模型"),
+    ]);
+
+    return el("details", { class: "agent-source" }, [summary, body]);
+  }
+
   function renderSources() {
     if (!state.sources.length) return empty("还没有数据源");
-    return el("div", { class: "agent-source-list" }, state.sources.map((source) => {
-      const plugin = source.plugin || {};
-      return el("div", { class: "agent-source" }, [
-        el("div", { class: "agent-source-title", text: source.platform }),
-        el("div", { class: "muted", text: `${plugin.source || "static"} · ${source.model_count || 0} 个模型` }),
-        source.has_plugin ? el("code", { text: plugin.code || "" }) : el("span", { class: "muted", text: "静态模型" }),
-      ]);
-    }));
+    return el("div", { class: "agent-source-list" }, state.sources.map(renderSource));
   }
 
   function maybeShowBootstrap() {

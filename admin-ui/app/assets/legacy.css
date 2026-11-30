@@ -783,7 +783,26 @@ pre.yaml {
 }
 .agent-source-list, .agent-pending-list { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow: auto; }
 .agent-source, .agent-pending { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
-.agent-source { display: flex; flex-direction: column; gap: 2px; }
+/* 数据源条目本身就是 details：默认折叠，摘要里直接给启用状态与模型名 */
+.agent-source { display: block; padding: 0; }
+.agent-source > summary {
+  position: relative;
+  padding: 8px 10px 8px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+  list-style: none;
+}
+.agent-source > summary::-webkit-details-marker { display: none; }
+.agent-source > summary::before { content: "\25B8"; position: absolute; left: 8px; top: 8px; color: var(--muted); }
+.agent-source[open] > summary::before { content: "\25BE"; }
+.agent-source-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.agent-source-meta { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-source-body { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+.agent-source-models { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.agent-source-models li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.agent-source-models code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-source-title, .agent-pending-title { font-weight: 600; }
 .agent-pending { display: flex; flex-direction: column; gap: 6px; }
 .agent-secret-row { display: flex; gap: 6px; align-items: center; }
