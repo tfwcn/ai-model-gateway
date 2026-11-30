@@ -10,8 +10,13 @@ import { fmtMessageTime, renderMarkdown } from "./markdown.js";
 
 export async function renderAgent(root, ctx) {
   let activeController = null;
+  // 流式渲染：delta 可能几十毫秒来一次，用 rAF 合并，避免每个 token 全量重建消息
+  let liveElement = null;
+  let liveMessage = null;
+  let renderFrame = 0;
   ctx.onTeardown?.(() => {
     if (activeController) activeController.abort();
+    cancelStreamRender();
   });
 
   const state = {
@@ -23,6 +28,7 @@ export async function renderAgent(root, ctx) {
     runId: "",
     lastEvent: 0,
     messages: [],
+    actionStatus: {},
     settings: null,
     selectors: [],
     sources: [],
@@ -177,15 +183,9 @@ export async function renderAgent(root, ctx) {
   async function loadSession(sessionId) {
     try {
       const session = await ctx.api.get(`/admin/agent/sessions/${sessionId}`);
-      state.messages = (session.messages || [])
-        .filter((item) => item.role !== "assistant" || (item.content || "").trim() || !item.tool_calls)
-        .map((item) => ({
-          role: item.role === "tool" ? "tool-result" : item.role,
-          content: item.role === "tool" ? formatToolContent(item.content) : (item.content || ""),
-          name: item.name,
-          toolCallId: item.tool_call_id,
-          created_at: item.created_at,
-        }));
+      // 后端回传动作最终状态：历史消息里的「待确认」据此改成已过期/已处理
+      state.actionStatus = session.action_status || {};
+      state.messages = buildHistoryMessages(session.messages);
     } catch (error) {
       ctx.guard(error);
     }
@@ -196,6 +196,7 @@ export async function renderAgent(root, ctx) {
       const session = await ctx.api.post("/admin/agent/sessions", { title: "新对话" });
       state.sessionId = session.id;
       state.messages = [];
+      state.actionStatus = {};
       await loadSessions();
       renderAll();
     } catch (error) {
@@ -242,6 +243,7 @@ export async function renderAgent(root, ctx) {
       ctx.notice(error.message, "bad");
       setStatus("出错");
       state.streaming = false;
+      cancelStreamRender();
       sendButton.disabled = false;
       stopButton.hidden = true;
       if (state.sessionId) {
@@ -291,6 +293,7 @@ export async function renderAgent(root, ctx) {
       }
     } finally {
       state.streaming = false;
+      cancelStreamRender();
       sendButton.disabled = false;
       if (state.terminal) {
         stopButton.hidden = true;
@@ -406,20 +409,41 @@ export async function renderAgent(root, ctx) {
       return;
     }
     if (event.type === "delta") {
-      const last = state.messages[state.messages.length - 1];
-      if (last && last.role === "assistant" && !last.toolCallId) last.content += event.text;
-      else state.messages.push({ role: "assistant", content: event.text });
-      renderMessages();
+      appendDelta(event.text || "");
       return;
     }
     if (event.type === "tool_start") {
-      state.messages.push({ role: "tool-call", content: `${event.name} ${JSON.stringify(event.arguments || {})}` });
+      // 并发工具调用按 tool_call_id 建卡，结果回来时回填同一张卡片
+      state.messages.push({
+        role: "tool-card",
+        toolCallId: event.id || "",
+        name: event.name || "tool",
+        input: formatToolInput(event.arguments),
+        output: null,
+        done: false,
+      });
       renderMessages();
       setStatus(`调用工具 ${event.name}…`);
       return;
     }
     if (event.type === "tool_result") {
-      state.messages.push({ role: "tool-result", name: event.name, content: JSON.stringify(event.output, null, 2) });
+      const output = formatToolOutput(event.output);
+      const card = findToolCard(event.id);
+      if (card) {
+        card.output = output;
+        card.done = true;
+        if (!card.name) card.name = event.name || "tool";
+      } else {
+        // 没有对应的调用记录（例如刷新时错过了 tool_start）：单独成卡，至少保留输出
+        state.messages.push({
+          role: "tool-card",
+          toolCallId: event.id || "",
+          name: event.name || "tool",
+          input: null,
+          output,
+          done: true,
+        });
+      }
       renderMessages();
       return;
     }
@@ -439,6 +463,60 @@ export async function renderAgent(root, ctx) {
       setStatus(`完成 · ${event.model || ""}`);
       loadSources().then(renderSidebar);
     }
+  }
+
+  // ---------- 流式渲染 ----------
+
+  /** 用户是否停在底部：只有贴着底部时才自动滚动，避免往上翻历史被拽回 */
+  function isNearBottom() {
+    return messageBox.scrollHeight - messageBox.scrollTop - messageBox.clientHeight < 48;
+  }
+
+  /** 追加一段模型正文：第一条增量走全量渲染以建立气泡，之后走增量更新 */
+  function appendDelta(text) {
+    if (!text) return;
+    const last = state.messages[state.messages.length - 1];
+    if (last && last.role === "assistant" && !last.toolCallId) {
+      last.content += text;
+    } else {
+      state.messages.push({ role: "assistant", content: text });
+      renderMessages();
+      return;
+    }
+    scheduleStreamRender();
+  }
+
+  /** 把一帧内的多次 delta 合并成一次重绘 */
+  function scheduleStreamRender() {
+    if (renderFrame) return;
+    renderFrame = requestAnimationFrame(() => {
+      renderFrame = 0;
+      renderLiveBubble();
+    });
+  }
+
+  /** 只替换当前流式气泡的 Markdown，不动其它消息 */
+  function renderLiveBubble() {
+    if (!liveMessage || !liveElement || !liveElement.isConnected) {
+      renderMessages();
+      return;
+    }
+    const stick = isNearBottom();
+    const next = renderMarkdown(liveMessage.content || "");
+    const current = liveElement.querySelector(".agent-markdown");
+    if (current) liveElement.replaceChild(next, current);
+    else liveElement.appendChild(next);
+    if (stick) messageBox.scrollTop = messageBox.scrollHeight;
+  }
+
+  /** 停止或切换会话时清掉未执行的重绘和节点引用 */
+  function cancelStreamRender() {
+    if (renderFrame) {
+      cancelAnimationFrame(renderFrame);
+      renderFrame = 0;
+    }
+    liveElement = null;
+    liveMessage = null;
   }
 
   // ---------- 渲染 ----------
@@ -508,40 +586,32 @@ export async function renderAgent(root, ctx) {
   }
 
   function renderMessages() {
+    cancelStreamRender();
     if (!state.messages.length) {
       messageBox.replaceChildren(el("p", { class: "muted", text: "直接描述需求；Agent 会探测接口、写插件、预览，最后让你确认激活。" }));
       return;
     }
-    const nodes = state.messages.map((message) => {
-      if (message.role === "tool-call") {
-        return el("div", { class: "agent-tool" }, [el("strong", { text: "调用工具" }), el("code", { text: message.content })]);
+    const stick = state.streaming ? isNearBottom() : true;
+    const nodes = state.messages.map((message, index) => {
+      if (message.role === "tool-card") {
+        return renderToolCard(message);
       }
-      if (message.role === "tool-result") {
-        return el("details", { class: "agent-tool-result" }, [
-          el("summary", { text: `工具结果 · ${message.name || ""}` }),
-          el("pre", { text: message.content || "" }),
-        ]);
+      const node = renderMessageBubble(message);
+      // 记录当前正在流式输出的气泡：后续 delta 只重绘它
+      if (state.streaming && index === state.messages.length - 1
+        && message.role === "assistant" && !message.toolCallId) {
+        liveElement = node;
+        liveMessage = message;
       }
-      const role = message.role === "user" ? "user" : "assistant";
-      return el("div", { class: `agent-message ${role}` }, [
-        el("div", { class: "agent-role" }, [
-          el("span", { text: role === "user" ? "你" : "Agent" }),
-          message.created_at
-            ? el("time", {
-              class: "agent-time",
-              datetime: message.created_at,
-              text: fmtMessageTime(message.created_at),
-            })
-            : null,
-        ]),
-        renderMarkdown(message.content || ""),
-      ]);
+      return node;
     });
     const last = state.messages[state.messages.length - 1];
-    if (state.streaming && (!last || last.role !== "assistant" || !last.content)) {
+    // 工具卡片自己会显示「运行中」，不再额外加一个等待气泡
+    const runningTool = last && last.role === "tool-card" && !last.done;
+    if (state.streaming && !runningTool && (!last || last.role !== "assistant" || !last.content)) {
       nodes.push(el("div", { class: "agent-message assistant pending" }, [
         el("div", { class: "agent-role", text: "Agent" }),
-        el("div", { class: "agent-text", text: "正在生成，模型返回后会一次性显示…" }),
+        el("div", { class: "agent-text", text: "正在等待模型输出" }),
       ]));
     }
     if (!state.streaming && last && last.role === "user") {
@@ -553,7 +623,85 @@ export async function renderAgent(root, ctx) {
       ]));
     }
     messageBox.replaceChildren(...nodes);
-    messageBox.scrollTop = messageBox.scrollHeight;
+    if (stick || !state.streaming) messageBox.scrollTop = messageBox.scrollHeight;
+  }
+
+  /** 单个消息气泡：用户/Agent 共用，流式与非流式渲染一致 */
+  function renderMessageBubble(message) {
+    const role = message.role === "user" ? "user" : "assistant";
+    const children = [
+      el("div", { class: "agent-role" }, [
+        el("span", { text: role === "user" ? "你" : "Agent" }),
+        message.created_at
+          ? el("time", {
+            class: "agent-time",
+            datetime: message.created_at,
+            text: fmtMessageTime(message.created_at),
+          })
+          : null,
+      ]),
+      renderMarkdown(message.content || ""),
+    ];
+    // 历史消息里的动作如果已过期/已处理，补一条说明，别再让用户找确认按钮
+    const stale = staleActions(message.content);
+    if (stale.length) {
+      children.push(el("div", { class: "agent-action-stale" }, [
+        el("strong", { text: "该动作已不可确认：" }),
+        el("span", { text: stale.map((item) => `${item.id}（${actionStatusLabel(item.status)}）`).join("、") }),
+        el("span", { text: "，如需继续请重新发送指令。" }),
+      ]));
+    }
+    return el("div", { class: `agent-message ${role}` }, children);
+  }
+
+  /**
+   * 工具调用卡片：入参和出参放在同一张卡里
+   *
+   * 并发调用时按 tool_call_id 回填，谁先返回都不会串到别的卡片上。
+   */
+  function renderToolCard(message) {
+    const done = Boolean(message.done);
+    const status = done ? "完成" : "运行中";
+    const body = el("div", { class: "agent-tool-body" }, [
+      el("div", { class: "agent-tool-label", text: "入参" }),
+      el("pre", { class: "agent-tool-pre", text: message.input || "{}" }),
+      el("div", { class: "agent-tool-label", text: "出参" }),
+      el("pre", {
+        class: `agent-tool-pre${done ? "" : " pending"}`,
+        text: done ? (message.output || "(空)") : "等待返回…",
+      }),
+    ]);
+    return el("details", { class: "agent-tool-card", open: true }, [
+      el("summary", {}, [
+        el("span", { class: "agent-tool-head" }, [
+          el("span", { class: "agent-tool-name", text: `工具 · ${message.name || "tool"}` }),
+          el("span", { class: `chip ${done ? "ok" : "warn"}`, text: status }),
+        ]),
+      ]),
+      body,
+    ]);
+  }
+
+  /** 会话历史中引用了、但已不在待确认状态的动作 */
+  function staleActions(text) {
+    return actionIdsIn(text)
+      .map((actionId) => ({ id: actionId, status: (state.actionStatus || {})[actionId]?.status }))
+      .filter((item) => item.status && item.status !== "pending");
+  }
+
+  function actionIdsIn(text) {
+    const matches = String(text || "").match(/act_[A-Za-z0-9_-]{8,}/g) || [];
+    return Array.from(new Set(matches));
+  }
+
+  function actionStatusLabel(status) {
+    return {
+      approved: "已批准",
+      rejected: "已拒绝",
+      expired: "已过期",
+      acknowledged: "已确认",
+      unknown: "已失效",
+    }[status] || "已失效";
   }
 
   function renderModelSelect() {
@@ -615,8 +763,13 @@ export async function renderAgent(root, ctx) {
           ctx.notice(result.write && result.write.reloaded ? "已应用并热加载" : "已应用", "ok");
           await loadPending();
           await loadSources();
+          if (state.sessionId) await loadSession(state.sessionId);
           renderAll();
         } catch (error) {
+          // 动作可能在其它标签页或重启前已被处理：同步一次实时状态
+          await loadPending();
+          if (state.sessionId) await loadSession(state.sessionId);
+          renderAll();
           ctx.guard(error);
         }
       });
@@ -625,8 +778,11 @@ export async function renderAgent(root, ctx) {
         try {
           await ctx.api.post(`/admin/agent/pending/${action.id}/reject`);
           await loadPending();
-          renderSidebar();
+          if (state.sessionId) await loadSession(state.sessionId);
+          renderAll();
         } catch (error) {
+          await loadPending();
+          renderAll();
           ctx.guard(error);
         }
       });
@@ -726,6 +882,115 @@ export async function renderAgent(root, ctx) {
     } catch {
       return value || "";
     }
+  }
+
+  /**
+   * 历史消息重建
+   *
+   * 工具调用参数只存在 assistant 行的 tool_calls 字段里；
+   * 实时对话靠 SSE tool_start 渲染，刷新后必须在这里重新拆出来。
+   * 结果行按 tool_call_id 回填到同一张工具卡片上。
+   */
+  function buildHistoryMessages(rows) {
+    const messages = [];
+    const cards = new Map();
+    (rows || []).forEach((item) => {
+      const createdAt = item.created_at;
+      if (item.role === "assistant") {
+        const content = item.content || "";
+        if (content.trim()) {
+          messages.push({ role: "assistant", content, created_at: createdAt });
+        }
+        parseToolCalls(item.tool_calls).forEach((call) => {
+          const card = {
+            role: "tool-card",
+            toolCallId: call.id || "",
+            name: toolCallName(call),
+            input: toolCallArguments(call),
+            output: null,
+            done: false,
+          };
+          messages.push(card);
+          if (card.toolCallId) cards.set(card.toolCallId, card);
+        });
+        return;
+      }
+      if (item.role === "tool") {
+        const card = cards.get(item.tool_call_id || "");
+        if (card) {
+          card.output = formatToolContent(item.content);
+          card.done = true;
+          return;
+        }
+        // 没有匹配到调用记录（旧数据或刷新错过）：单独成卡，至少保留输出
+        messages.push({
+          role: "tool-card",
+          toolCallId: item.tool_call_id || "",
+          name: item.name || "tool",
+          input: null,
+          output: formatToolContent(item.content),
+          done: true,
+        });
+        return;
+      }
+      messages.push({ role: item.role, content: item.content || "", created_at: createdAt });
+    });
+    return messages;
+  }
+
+  function parseToolCalls(raw) {
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw !== "string" || !raw.trim()) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function toolCallName(call) {
+    return (call && call.function && call.function.name) || (call && call.name) || "tool";
+  }
+
+  /** 入参统一成缩进 JSON，卡片里更容易读 */
+  function toolCallArguments(call) {
+    const raw = call && call.function ? call.function.arguments : call && call.arguments;
+    return formatToolInput(raw);
+  }
+
+  /** 实时事件里的入参已经是对象，历史里则是 JSON 字符串，统一格式化 */
+  function formatToolInput(raw) {
+    if (raw === undefined || raw === null || raw === "") return "{}";
+    if (typeof raw !== "string") return JSON.stringify(raw, null, 2);
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2);
+    } catch {
+      return raw;
+    }
+  }
+
+  /** 实时事件里的出参是已解析对象；历史里是存下来的文本 */
+  function formatToolOutput(value) {
+    if (value === undefined) return "(无返回)";
+    if (typeof value === "string") return value;
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch {
+      return String(value);
+    }
+  }
+
+  /** 并发调用时按 tool_call_id 找卡片；缺失 ID 时退回最后一张未完成的卡 */
+  function findToolCard(toolCallId) {
+    if (toolCallId) {
+      return state.messages.find((item) => item.role === "tool-card" && item.toolCallId === toolCallId) || null;
+    }
+    for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+      const item = state.messages[index];
+      if (item.role === "tool-card" && !item.done) return item;
+    }
+    return null;
   }
 
   function setStatus(text) {

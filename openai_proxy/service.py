@@ -26,6 +26,7 @@ from openai_proxy.core.plugin_registry import PluginRegistry
 from openai_proxy.runtime_settings import RuntimeSettings
 from openai_proxy.core.reload_coordinator import ReloadCoordinator
 from openai_proxy.core.service_restart import ServiceRestarter, StartupCheckError
+from openai_proxy.core.ui_build import UiBuildBusy, UiBuildError, UiBuilder
 from openai_proxy.watchdog.routes import build_watchdog_router
 from openai_proxy.watchdog.service import HotReloadWatchdog
 from openai_proxy.model.failover import ModelFailoverManager
@@ -293,6 +294,8 @@ class OpenAIProxyService:
             enabled=self.runtime.get("restart.enabled"),
             preflight=self.runtime.get("restart.preflight"),
         )
+        # 管理台前端编译：只替换静态产物，不重启服务
+        self.ui_builder = UiBuilder(project_root=self.project_root)
         self.failover_manager: ModelFailoverManager = None  # type: ignore[assignment]
         self.responses_adapter: ResponsesAdapter = None  # type: ignore[assignment]
         self.session_store: DualModeSessionStore = None  # type: ignore[assignment]
@@ -893,13 +896,20 @@ class OpenAIProxyService:
         # 前端静态壳不含敏感数据，允许无鉴权加载（数据接口仍需密钥）
         UI_PATH = "/admin/ui"
 
-        def _is_ui_asset(path: str) -> bool:
+        def _is_ui_asset(path: str, method: str) -> bool:
+            """只读的静态资源免鉴权
+
+            /admin/ui 下也有会改变服务状态的动作接口（如编译前端），
+            不能因为前缀相同就一起放行，所以只对 GET/HEAD 生效。
+            """
+            if method not in ("GET", "HEAD"):
+                return False
             return path == UI_PATH or path.startswith(UI_PATH + "/")
 
         @app.middleware("http")
         async def auth_middleware(request: Request, call_next):
             path = request.url.path
-            if _is_ui_asset(path):
+            if _is_ui_asset(path, request.method):
                 return await call_next(request)
 
             is_admin = path.startswith(ADMIN_PATHS)
@@ -1019,6 +1029,26 @@ class OpenAIProxyService:
             self.audit.record_config_change(
                 "service_restart",
                 f"mode={result.get('mode')}",
+                success=True,
+            )
+            return result
+
+        @app.post("/admin/ui/build")
+        async def build_admin_ui():
+            """重新编译管理台前端；只替换静态产物，不重启服务
+
+            必须放在 /admin/ui 静态挂载之前注册，否则请求会被 StaticFiles 接走。
+            """
+            try:
+                result = await asyncio.to_thread(self.ui_builder.build)
+            except UiBuildBusy as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except UiBuildError as exc:
+                self.audit.record_config_change("ui_build", str(exc)[:500], success=False)
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            self.audit.record_config_change(
+                "ui_build",
+                f"files={result.get('files')}",
                 success=True,
             )
             return result

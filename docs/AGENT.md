@@ -107,7 +107,10 @@ curl -X POST http://localhost:8000/admin/secrets \
 ## 对话体验
 
 - 对话运行在后台任务中，页面刷新会通过 `runs/{id}/events?from=` 自动重连，不中断生成。
-- 发送中显示「停止」按钮，调用 `runs/{id}/stop` 取消当前运行。
+- 回复端到端流式：Agent 直接读取上游流式响应，正文每收到一段就通过 SSE 推给页面，
+  前端用 `requestAnimationFrame` 合并重绘，只更新当前气泡，不整页重建。
+- 工具调用参数在流结束后才拼好展示，不会出现半截参数；工具调用前的正文照常流式显示。
+- 发送中显示「停止」按钮，调用 `runs/{id}/stop` 取消当前运行，同时释放上游连接。
 - 会话列表默认折叠，支持分页（每页 8 个）和单个会话删除。
 - 工具调用以可折叠卡片展示，避免长输出撑开页面。
 
@@ -133,6 +136,11 @@ GET  /admin/agent/skills
 POST /admin/agent/skills/reload
 GET  /admin/agent/tools
 ```
+
+待确认动作会写入 `data/agent.db`：服务重启后未过期的动作仍可批准，
+批准/拒绝/过期后保留最终状态。`GET /admin/agent/sessions/{id}` 返回的
+`action_status` 会带上会话里引用过的动作状态，管理台据此把历史消息里的
+「待确认」标记为已过期/已处理，避免和实时审批列表不一致。
 
 ## 安全提示
 

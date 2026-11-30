@@ -61,6 +61,23 @@ class AgentStore:
                 "CREATE INDEX IF NOT EXISTS idx_agent_messages_session "
                 "ON agent_messages(session_id, id)"
             )
+            # 待确认动作落库：重启后能恢复未过期动作，并保留最终状态供历史回显
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS agent_pending_actions ("
+                "id TEXT PRIMARY KEY,"
+                "kind TEXT NOT NULL,"
+                "summary TEXT NOT NULL,"
+                "payload TEXT NOT NULL,"
+                "status TEXT NOT NULL,"
+                "created_at REAL NOT NULL,"
+                "expires_at REAL NOT NULL,"
+                "updated_at TEXT NOT NULL"
+                ")"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_pending_status "
+                "ON agent_pending_actions(status, expires_at)"
+            )
 
     # ---------- 会话 ----------
 
@@ -175,6 +192,74 @@ class AgentStore:
                 item["tool_calls"] = []
             items.append(item)
         return items
+
+    # ---------- 待确认动作 ----------
+
+    def save_pending_action(self, action: Dict[str, Any]) -> None:
+        """新增一条待确认动作（同一 ID 只写一次）"""
+        payload = json.dumps(action.get("payload") or {}, ensure_ascii=False)
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO agent_pending_actions "
+                "(id, kind, summary, payload, status, created_at, expires_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    action.get("id"),
+                    action.get("kind") or "",
+                    action.get("summary") or "",
+                    payload,
+                    action.get("status") or "pending",
+                    float(action.get("created_at") or 0),
+                    float(action.get("expires_at") or 0),
+                    utc_now(),
+                ),
+            )
+
+    def get_pending_action(self, action_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, kind, summary, payload, status, created_at, expires_at, updated_at "
+                "FROM agent_pending_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+        return self._pending_row(row)
+
+    def list_pending_actions(self, statuses: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """按状态筛选动作；不传状态时返回全部记录"""
+        sql = (
+            "SELECT id, kind, summary, payload, status, created_at, expires_at, updated_at "
+            "FROM agent_pending_actions"
+        )
+        params: List[Any] = []
+        if statuses:
+            placeholders = ",".join("?" for _ in statuses)
+            sql += f" WHERE status IN ({placeholders})"
+            params.extend(statuses)
+        sql += " ORDER BY created_at ASC"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [self._pending_row(row) for row in rows]
+
+    def update_pending_action_status(self, action_id: str, status: str) -> bool:
+        """只更新仍为 pending 的记录，避免重复批准"""
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE agent_pending_actions SET status = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (status, utc_now(), action_id),
+            )
+            return cursor.rowcount > 0
+
+    @staticmethod
+    def _pending_row(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
+        if row is None:
+            return None
+        item = dict(row)
+        try:
+            item["payload"] = json.loads(item.get("payload") or "{}")
+        except ValueError:
+            item["payload"] = {}
+        return item
 
     def close(self) -> None:
         with self._lock:

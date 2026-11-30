@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+from contextlib import aclosing
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 from openai_proxy.agent.client import AgentLLMClient
@@ -11,7 +12,13 @@ from openai_proxy.agent.config import (
     default_selector,
     resolve_selector,
 )
-from openai_proxy.agent.pending import PendingManager
+from openai_proxy.agent.pending import (
+    STATUS_ACKNOWLEDGED,
+    STATUS_APPROVED,
+    STATUS_REJECTED,
+    PendingManager,
+    extract_action_ids,
+)
 from openai_proxy.agent.runs import AgentRunManager
 from openai_proxy.agent.skills import SkillRegistry
 from openai_proxy.agent.store import AgentStore
@@ -59,7 +66,8 @@ class AgentService:
         runtime = runtime or RuntimeSettings.from_file("models.yaml")
         self.store = AgentStore(db_path=runtime.get("agent.db_path"))
         self.skills = SkillRegistry(root=runtime.get("agent.skills_dir"))
-        self.pending = PendingManager()
+        # 动作落库：重启不丢未过期动作，过期/处理后也能在会话历史里回显状态
+        self.pending = PendingManager(store=self.store)
         self.client = AgentLLMClient(failover_provider, audit)
         self.runs = AgentRunManager(self)
         self.toolbox = AgentToolbox(
@@ -113,6 +121,9 @@ class AgentService:
         session = self.store.get_session(session_id)
         if session is None:
             raise ApiError(404, "session_not_found", f"会话不存在: {session_id}")
+        # 历史消息只保存了生成动作时的文本；这里补上动作最终状态，
+        # 前端据此把「待确认」标记为已过期/已处理，避免与实时审批列表不一致
+        session["action_status"] = self._session_action_status(session.get("messages") or [])
         return session
 
     def delete_session(self, session_id: str) -> Dict[str, Any]:
@@ -287,7 +298,7 @@ class AgentService:
             ]
             if missing:
                 raise ApiError(400, "missing_secrets", "还有密钥未输入", {"missing": missing})
-            self.pending.pop(action_id)
+            self.pending.resolve(action_id, STATUS_ACKNOWLEDGED)
             return {"ok": True, "action": action.to_dict(), "status": "acknowledged"}
 
         missing = [
@@ -300,7 +311,7 @@ class AgentService:
         # 线上插件文件：审批后直接写盘，再触发热重载
         if action.kind == "plugin_edit":
             result = await asyncio.to_thread(self.toolbox.apply_plugin_edit, payload)
-            self.pending.pop(action_id)
+            self.pending.resolve(action_id, STATUS_APPROVED)
             if self.reload_callback is not None:
                 result["reload"] = await self.reload_callback()
             return {"ok": True, "action": action.to_dict(), "write": result}
@@ -308,21 +319,21 @@ class AgentService:
         # 透传路由是独立文件，不走 models.yaml 的补丁写入
         if action.kind in {"passthrough_apply", "passthrough_create", "passthrough_delete"}:
             summary = await self._run_passthrough_action(action, payload)
-            self.pending.pop(action_id)
+            self.pending.resolve(action_id, STATUS_APPROVED)
             return {"ok": True, "action": action.to_dict(), "write": summary}
 
         # 平台配置已内聚到插件目录，平台级动作优先写 platform.yaml
         if action.kind == "remove_source":
             summary = await self._remove_platform_source(action, payload)
             if summary is not None:
-                self.pending.pop(action_id)
+                self.pending.resolve(action_id, STATUS_APPROVED)
                 logger.info(f"Agent 动作已批准: {action.kind} {payload.get('platform') or ''}")
                 return {"ok": True, "action": action.to_dict(), "write": summary}
 
         if action.kind in {"disable_source", "activate_source"}:
             summary = await self._apply_platform_file_ops(action, payload)
             if summary is not None:
-                self.pending.pop(action_id)
+                self.pending.resolve(action_id, STATUS_APPROVED)
                 logger.info(f"Agent 动作已批准: {action.kind} {payload.get('platform') or ''}")
                 return {"ok": True, "action": action.to_dict(), "write": summary}
 
@@ -354,15 +365,24 @@ class AgentService:
             # 保留动作，用户可以修正后重试
             raise
 
-        self.pending.pop(action_id)
+        self.pending.resolve(action_id, STATUS_APPROVED)
         logger.info(f"Agent 动作已批准: {action.kind} {payload.get('platform') or ''}")
         return {"ok": True, "action": action.to_dict(), "write": summary}
 
     def reject_pending(self, action_id: str) -> Dict[str, Any]:
-        action = self.pending.pop(action_id)
+        action = self.pending.resolve(action_id, STATUS_REJECTED)
         if action is None:
             raise ApiError(404, "pending_not_found", f"待确认动作不存在: {action_id}")
         return {"ok": True, "action": action.to_dict(), "status": "rejected"}
+
+    def _session_action_status(self, messages: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        """收集会话里引用过的动作 ID，并补上它们的最终状态"""
+        action_ids: List[str] = []
+        for row in messages:
+            action_ids.extend(extract_action_ids(row.get("content")))
+        if not action_ids:
+            return {}
+        return self.pending.statuses(set(action_ids))
 
     # ---------- 对话 ----------
 
@@ -403,8 +423,9 @@ class AgentService:
         while True:
             step += 1
             yield {"type": "status", "step": step, "model": model}
+            # 流式调用：正文边收边推，工具调用参数等整轮结束后才拼好
             try:
-                result = await self.client.complete(
+                stream = await self.client.open_stream(
                     model,
                     messages,
                     tools=tools,
@@ -423,7 +444,32 @@ class AgentService:
                 yield {"type": "error", "message": message}
                 return
 
-            assistant = result.get("message") or {}
+            finished = None
+            try:
+                # aclosing：用户点「停止」时让上游流和累计器一起收尾
+                async with aclosing(self.client.consume(stream)) as events:
+                    async for item in events:
+                        if item.get("type") == "text":
+                            yield {"type": "delta", "text": item["text"]}
+                        elif item.get("type") == "end":
+                            finished = item["result"]
+            except asyncio.TimeoutError:
+                message = "模型调用超时（上游未在超时时间内返回）"
+                self.record_interruption(session["id"], message)
+                yield {"type": "error", "message": message}
+                return
+            except Exception as exc:  # noqa: BLE001 - 流中途失败也要给前端提示
+                logger.error(f"Agent 流式调用失败: {exc}", exc_info=True)
+                message = f"模型调用失败: {exc}"
+                self.record_interruption(session["id"], message)
+                yield {"type": "error", "message": message}
+                return
+
+            if finished is None:
+                # 生成器被提前关闭（停止按钮），不再继续后续轮次
+                return
+
+            assistant = finished.message or {}
             content = _content_text(assistant.get("content"))
             tool_calls = _normalize_tool_calls(assistant.get("tool_calls"))
             if not content and not tool_calls:
@@ -436,13 +482,11 @@ class AgentService:
             )
 
             if not tool_calls:
-                for chunk in _chunks(content, 240):
-                    yield {"type": "delta", "text": chunk}
                 yield {
                     "type": "done",
                     "session_id": session["id"],
-                    "model": result.get("model") or settings.model,
-                    "usage": result.get("usage") or {},
+                    "model": finished.model or settings.model,
+                    "usage": finished.usage or {},
                 }
                 return
 
@@ -589,10 +633,6 @@ def _normalize_tool_calls(raw: Any) -> List[Dict[str, Any]]:
             "function": {"name": str(name), "arguments": arguments},
         })
     return calls
-
-
-def _chunks(text: str, size: int) -> List[str]:
-    return [text[index:index + size] for index in range(0, len(text), size)]
 
 
 def _safe_json(text: str) -> Any:

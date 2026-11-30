@@ -737,21 +737,35 @@ pre.yaml {
 .agent-message.assistant { align-self: flex-start; }
 .agent-role { font-size: 11px; opacity: .75; margin-bottom: 3px; }
 .agent-text { white-space: pre-wrap; word-break: break-word; }
-.agent-tool, .agent-tool-result {
+.agent-tool-card {
+  align-self: stretch;
+  max-width: 94%;
   font-size: 12px;
   color: var(--muted);
   border-left: 3px solid var(--line);
+  border-radius: 0 8px 8px 0;
   padding: 4px 8px;
-  white-space: pre-wrap;
   word-break: break-word;
 }
-.agent-tool-result pre {
-  max-height: 180px;
+.agent-tool-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-tool-card > summary { cursor: pointer; }
+.agent-tool-name { color: var(--ink); font-weight: 600; }
+.agent-tool-body { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.agent-tool-label { color: var(--muted); font-size: 11px; }
+.agent-tool-pre {
+  margin: 0;
+  max-height: 220px;
   overflow: auto;
   background: var(--bg);
   padding: 6px;
   border-radius: 6px;
+  white-space: pre-wrap;
 }
+.agent-tool-pre.pending { opacity: .7; font-style: italic; }
 .agent-composer { display: flex; gap: 8px; align-items: flex-end; }
 .agent-composer textarea { flex: 1; resize: vertical; min-height: 64px; }
 .agent-status { margin-top: 8px; font-size: 12px; }
@@ -942,10 +956,9 @@ input:focus, select:focus, textarea:focus {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
   transform: translateY(-1px);
 }
-.agent-tool, .agent-tool-result {
+.agent-tool-card {
   border-left-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: color-mix(in srgb, var(--chip) 55%, transparent);
-  border-radius: 0 8px 8px 0;
 }
 
 .source-summary-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
@@ -1055,6 +1068,42 @@ input:focus, select:focus, textarea:focus {
 
 /* 顶栏连接状态：不再常驻密钥输入框，只保留一个可点击的状态图标 */
 .topbar-spacer { flex: 1 1 auto; }
+
+/* 顶栏维护菜单：重启服务 / 只编译前端 */
+.restart-menu { position: relative; display: inline-flex; }
+.restart-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  min-width: 250px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
+}
+.restart-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.restart-item:hover { background: var(--chip); }
+.restart-item small { color: var(--muted); font-size: 11px; }
+.restart-item.danger strong { color: var(--bad); }
+.restart-item:disabled { opacity: .5; cursor: not-allowed; }
 .conn-status {
   position: relative;
   display: inline-flex;
@@ -1157,6 +1206,21 @@ input:focus, select:focus, textarea:focus {
 @keyframes agent-wait-pulse {
   0%, 100% { opacity: .25; }
   50% { opacity: 1; }
+}
+
+/* 历史消息里的动作已过期/已处理：提示已不可确认，避免继续找审批按钮 */
+.agent-action-stale {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-left: 3px solid var(--warn);
+  border-radius: 6px;
+  background: var(--chip);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.agent-action-stale strong {
+  color: var(--warn);
+  margin-right: 4px;
 }
 
 /* ---------- 对话 Markdown（GitHub 风格） ---------- */

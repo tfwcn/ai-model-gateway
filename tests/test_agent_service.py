@@ -1,10 +1,13 @@
 """Agent 对话循环与确认动作测试"""
 import asyncio
 import json
+import time
 
 import pytest
 
+from openai_proxy.agent.pending import PendingManager
 from openai_proxy.agent.service import AgentService
+from openai_proxy.agent.store import AgentStore
 from openai_proxy.core.api_errors import ApiError
 from openai_proxy.core.config_loader import ConfigSnapshot
 from openai_proxy.core.plugin_manager import PluginManager
@@ -85,15 +88,78 @@ class FakePlatformSourceService(FakeSourceService):
         return {"reloaded": True}
 
 
+class FakeStream:
+    """假的上游流：把模拟响应的正文切成小段，依次吐出 SSE 事件"""
+
+    def __init__(self, response):
+        self.response = response
+        # failover 会在流对象上写埋点元信息，这里同样提供
+        self.model_name = "bootstrap|model-a"
+        self.request_id = "req"
+        self.started_at = None
+        self.closed = False
+        self.events = self._build_events(response)
+
+    def close(self):
+        self.closed = True
+
+    def _build_events(self, response):
+        if isinstance(response, Exception):
+            raise response
+        events = []
+        for choice in response.get("choices") or []:
+            message = choice.get("message") or {}
+            content = message.get("content") or ""
+            # 正文逐字符切分，模拟逐 token 输出
+            for char in content:
+                events.append(_chunk(char))
+            if message.get("tool_calls"):
+                events.append(_chunk("", tool_calls=message["tool_calls"]))
+        if response.get("usage"):
+            events.append({"choices": [{"delta": {}, "finish_reason": "stop"}],
+                           "usage": response["usage"], "id": "up-1"})
+        return events
+
+    def __aiter__(self):
+        return self._iterate()
+
+    async def _iterate(self):
+        for event in self.events:
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
+        yield b"data: [DONE]\n\n"
+
+
+def _chunk(text, tool_calls=None, finish_reason=None):
+    delta = {"content": text}
+    if tool_calls:
+        # 参数同样拆成两片，验证跨 chunk 拼接
+        raw = tool_calls[0]["function"]["arguments"]
+        delta["tool_calls"] = [{
+            "index": 0,
+            "id": tool_calls[0]["id"],
+            "type": "function",
+            "function": {"name": tool_calls[0]["function"]["name"], "arguments": raw[:2]},
+        }, {
+            "index": 0,
+            "function": {"arguments": raw[2:]},
+        }]
+        for extra in tool_calls[1:]:
+            delta["tool_calls"].append({"index": 1, **extra})
+    return {"choices": [{"delta": delta, "finish_reason": finish_reason}]}
+
+
 class FakeFailover:
     def __init__(self, responses):
         self.responses = list(responses)
+        self.streams = []
 
-    async def chat_completion_non_stream(self, request, audit_ctx=None):
+    async def chat_completion_stream(self, request, audit_ctx=None):
         item = self.responses.pop(0)
         if isinstance(item, Exception):
             raise item
-        return item
+        stream = FakeStream(item)
+        self.streams.append(stream)
+        return stream
 
 
 @pytest.fixture
@@ -154,7 +220,10 @@ async def test_对话循环包含工具事件(service):
     assert "tool_result" in types
     assert "delta" in types
     assert types[-1] == "done"
-    assert any(event.get("text") == "完成" for event in events if event["type"] == "delta")
+    deltas = "".join(event.get("text", "") for event in events if event["type"] == "delta")
+    assert deltas == "完成"
+    # 上游把正文拆成多个 chunk：前端应收到多段 delta，而不是一次性整段
+    assert sum(1 for event in events if event["type"] == "delta") >= 2
 
 
 @pytest.mark.unit
@@ -479,3 +548,173 @@ async def test_批准线上插件编辑(service, tmp_path):
 
     assert result["write"]["ok"] is True
     assert (target / "platform.yaml").read_text(encoding="utf-8") == "description: new\n"
+
+
+@pytest.mark.unit
+async def test_流式正文逐段推送且上游被关闭(service):
+    """模型逐 token 输出：delta 应伴随上游 chunk 到达，结束后关闭上游连接"""
+    agent, failover = service
+    failover.responses = [
+        {"choices": [{"message": {
+            "role": "assistant",
+            "content": "第一段第二段",
+        }}], "usage": {"completion_tokens": 5}},
+    ]
+
+    events = []
+    async for event in agent.chat_stream(None, "随便聊聊"):
+        events.append(event)
+
+    deltas = [event["text"] for event in events if event["type"] == "delta"]
+    assert len(deltas) >= 3
+    assert "".join(deltas) == "第一段第二段"
+    assert events[-1]["type"] == "done"
+    assert events[-1]["usage"] == {"completion_tokens": 5}
+    assert failover.streams[-1].closed is True
+
+
+@pytest.mark.unit
+async def test_工具调用参数完整后才推_tool_start(service):
+    """参数跨 chunk 拼接完成前不能出现半截 tool_start"""
+    agent, failover = service
+    failover.responses = [
+        {"choices": [{"message": {
+            "role": "assistant",
+            "content": "先看一眼",
+            "tool_calls": [{
+                "id": "call-x",
+                "type": "function",
+                "function": {"name": "toolbox", "arguments": '{"action":"list"}'},
+            }],
+        }}]},
+        {"choices": [{"message": {"role": "assistant", "content": "好的"}}]},
+    ]
+
+    events = []
+    async for event in agent.chat_stream(None, "列一下工具"):
+        events.append(event)
+
+    names = [event["type"] for event in events]
+    # 正文在 tool_start 之前已经推完
+    assert names.index("tool_start") > names.index("delta")
+    start = next(event for event in events if event["type"] == "tool_start")
+    assert start["name"] == "toolbox"
+    assert start["arguments"] == {"action": "list"}
+
+
+@pytest.mark.unit
+async def test_停止时上游流被关闭(service):
+    """用户点停止：生成器关闭时必须释放上游连接"""
+    agent, failover = service
+    failover.responses = [
+        {"choices": [{"message": {"role": "assistant", "content": "很长的一段回复"}}]},
+    ]
+
+    stream = agent.chat_stream(None, "写长文")
+    seen = []
+    async for event in stream:
+        seen.append(event["type"])
+        if event["type"] == "delta":
+            break
+    await stream.aclose()
+
+    assert "delta" in seen
+    assert failover.streams[-1].closed is True
+
+
+@pytest.mark.unit
+def test_待确认动作持久化后重启仍能恢复(tmp_path):
+    """服务重启不应丢掉未过期的动作；处理后保留最终状态"""
+    store = AgentStore(db_path=str(tmp_path / "pending.db"))
+    try:
+        first = PendingManager(store=store)
+        action = first.create(kind="alias_set", summary="修改别名", payload={"ops": []})
+
+        second = PendingManager(store=store)
+        restored = second.get(action.id)
+        assert restored is not None
+        assert restored.summary == "修改别名"
+
+        assert second.resolve(action.id, "approved") is not None
+        assert PendingManager(store=store).get(action.id) is None
+        assert store.get_pending_action(action.id)["status"] == "approved"
+    finally:
+        store.close()
+
+
+@pytest.mark.unit
+def test_过期动作会被标记为_expired(tmp_path):
+    store = AgentStore(db_path=str(tmp_path / "pending.db"))
+    try:
+        now = time.time()
+        store.save_pending_action({
+            "id": "act_expired001",
+            "kind": "alias_set",
+            "summary": "过期动作",
+            "payload": {},
+            "status": "pending",
+            "created_at": now - 1200,
+            "expires_at": now - 600,
+        })
+
+        manager = PendingManager(store=store)
+
+        assert manager.get("act_expired001") is None
+        assert store.get_pending_action("act_expired001")["status"] == "expired"
+    finally:
+        store.close()
+
+
+@pytest.mark.unit
+async def test_会话详情返回动作最终状态(service):
+    """历史消息只存文本，详情接口要补上动作状态供前端回显"""
+    agent, _ = service
+    session = agent.create_session("动作回显")
+    action = agent.pending.create(kind="alias_set", summary="修改别名", payload={"ops": []})
+    agent.store.append_message(
+        session["id"],
+        "tool",
+        json.dumps({
+            "ok": True,
+            "status": "pending_confirmation",
+            "action": action.to_dict(),
+        }, ensure_ascii=False),
+        name="toolbox",
+    )
+    # 旧版本产生的动作没有落库，状态未知，也要告诉前端已失效
+    agent.store.append_message(
+        session["id"],
+        "assistant",
+        "已生成动作 `act_legacy0001`，请点击确认。",
+    )
+
+    detail = agent.get_session(session["id"])
+    assert detail["action_status"][action.id]["status"] == "pending"
+    assert detail["action_status"]["act_legacy0001"]["status"] == "unknown"
+
+    agent.reject_pending(action.id)
+
+    detail = agent.get_session(session["id"])
+    assert detail["action_status"][action.id]["status"] == "rejected"
+
+
+@pytest.mark.unit
+async def test_会话打开时动作刚好过期会标记为_expired(service):
+    """审批列表已经清掉、历史里还写着待确认：打开会话时按过期回显"""
+    agent, _ = service
+    session = agent.create_session("过期回显")
+    now = time.time()
+    agent.store.save_pending_action({
+        "id": "act_expired0001",
+        "kind": "alias_set",
+        "summary": "过期动作",
+        "payload": {},
+        "status": "pending",
+        "created_at": now - 1200,
+        "expires_at": now - 1,
+    })
+    agent.store.append_message(session["id"], "assistant", "动作 `act_expired0001` 待确认")
+
+    detail = agent.get_session(session["id"])
+
+    assert detail["action_status"]["act_expired0001"]["status"] == "expired"
