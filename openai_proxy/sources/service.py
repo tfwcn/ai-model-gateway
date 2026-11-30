@@ -44,12 +44,23 @@ class SourceService:
             plugin_config = config.get("plugin") or {}
             descriptor = self.plugin_manager.registry.resolve(plugin_config.get("code"))
             instance = self.plugin_manager.get_plugin(platform_name)
+            models = snapshot.models.get(platform_name) or []
             items.append({
                 "platform": platform_name,
                 "baseUrl": config.get("baseUrl"),
                 "has_plugin": bool(plugin_config),
                 "plugin": descriptor.to_dict() if descriptor else None,
-                "model_count": len(snapshot.models.get(platform_name) or []),
+                # model_count 保留给旧调用方；models 供管理台展示模型清单
+                "model_count": len(models),
+                "models": [
+                    {
+                        # name 是带平台前缀的 selector，model 是上游真实模型名
+                        "name": model.name,
+                        "model": model.model,
+                        "enabled": bool(model.enabled),
+                    }
+                    for model in models
+                ],
                 "scheduler": self._scheduler_status(instance),
                 "enabled": bool(config.get("enabled", True)),
             })
