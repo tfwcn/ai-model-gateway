@@ -6,14 +6,16 @@ from logging.handlers import TimedRotatingFileHandler
 from dotenv import load_dotenv
 load_dotenv()
 
-# 配置日志 - 简化版本
-# 向后兼容：同时检查 DEBUG_LOGS 和 DEBUG
-log_level = logging.DEBUG if os.getenv('DEBUG', '').lower() in ('true', '1', 'yes') or os.getenv('DEBUG_LOGS', '').lower() in ('true', '1', 'yes') else logging.INFO
-enable_console = os.getenv('ENABLE_CONSOLE_LOGS', 'true').lower() not in ('false', '0', 'no')
+# 日志配置来自 models.yaml 的 runtime.logging；环境变量在 YAML 里用 ${VAR} 引用
+from openai_proxy.log_config import get_logging_settings
+
+_logging = get_logging_settings()
+log_level = _logging.level
+enable_console = _logging.console
 
 # 创建根日志记录器
 root_logger = logging.getLogger()
-root_logger.setLevel(log_level)  # 根日志器级别由 DEBUG 环境变量控制
+root_logger.setLevel(log_level)  # 根日志器级别由 runtime.logging.level 控制
 
 # 清除现有的处理器
 root_logger.handlers.clear()
@@ -25,7 +27,7 @@ formatter = logging.Formatter(
 )
 
 # 1. 文件处理器 - 始终启用，记录所有级别的日志（包括 DEBUG）
-log_dir = os.getenv('LOG_DIR', os.getenv('PROXY_LOG_DIR', 'logs'))
+log_dir = _logging.dir
 os.makedirs(log_dir, exist_ok=True)
 log_path = os.path.join(log_dir, 'proxy.log')
 

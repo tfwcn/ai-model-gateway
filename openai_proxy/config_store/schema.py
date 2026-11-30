@@ -12,6 +12,11 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from openai_proxy.core.config_version import (
+    CURRENT_CONFIG_VERSION,
+    is_newer,
+    is_valid_version,
+)
 from openai_proxy.core.model_entry import OVERRIDABLE_FIELDS
 
 # 平台名/别名：允许数字开头（真实配置里存在数字开头的平台名）
@@ -22,7 +27,10 @@ _ENV_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _MODEL_NAME_RE = re.compile(r"^[^\s|]+$")
 
 # 顶层保留键：不是平台
-RESERVED_TOP_KEYS = ("all_aliases", "audit", "passthrough")
+RESERVED_TOP_KEYS = ("all_aliases", "audit", "passthrough", "agent", "plugins", "runtime", "config_version")
+
+# 当前支持的配置结构版本（统一 3 段）
+SUPPORTED_CONFIG_VERSION = CURRENT_CONFIG_VERSION
 
 # 字段名 → 取值类型（平台级与模型级共用同一套类型定义）
 _FIELD_KINDS: Dict[str, str] = {
@@ -44,6 +52,8 @@ PLATFORM_FIELDS: Dict[str, str] = {
     "models": "model_list",
     "blacklist": "list_str",
     "plugin": "plugin",
+    # 纯备注字段：不参与转发，只在管理台展示，方便区分多个平台
+    "description": "optional_str",
     **_FIELD_KINDS,
 }
 
@@ -64,8 +74,17 @@ AUDIT_FIELDS: Dict[str, str] = {
     "metrics_label_model": "bool",
 }
 
+# agent 段可编辑字段 → 字段类型
+AGENT_FIELDS: Dict[str, str] = {
+    "enabled": "bool",
+    "model": "str",
+    "system_prompt": "optional_str",
+}
+
 # passthrough 段可编辑字段 → 字段类型
 PASSTHROUGH_FIELDS: Dict[str, str] = {
+    # 纯备注字段：不参与转发，只在管理台展示
+    "description": "optional_str",
     "enabled": "bool",
     "prefix": "str",
     "upstream": "url",
@@ -78,6 +97,61 @@ PASSTHROUGH_FIELDS: Dict[str, str] = {
     "forward_headers": "list_str",
     "extra_headers": "map_str",
     "dimensions": "map_str",
+}
+
+# runtime 段可编辑字段（点路径 → 类型）；只允许改这里，避免 Agent/页面写到未知键
+RUNTIME_FIELDS: Dict[str, str] = {
+    "logging.level": "str",
+    "logging.console": "bool",
+    "logging.dir": "str",
+    "logging.max_str_len": "int",
+    "server.host": "str",
+    "server.port": "int",
+    "admin_ui.enabled": "bool",
+    "admin_ui.public_url": "optional_str",
+    "admin_ui.dir": "optional_str",
+    "api.config_enabled": "bool",
+    "api.bootstrap_enabled": "bool",
+    "api.sources_enabled": "bool",
+    "api.secrets_enabled": "bool",
+    "api.agent_enabled": "bool",
+    "api.watchdog_enabled": "bool",
+    "watcher.config_enabled": "bool",
+    "watcher.config_interval": "seconds",
+    "watcher.watchdog_enabled": "bool",
+    "watcher.watchdog_interval": "seconds",
+    "watcher.watchdog_debounce": "seconds",
+    "watcher.version_file": "str",
+    "restart.enabled": "bool",
+    "restart.preflight": "bool",
+    "restart.mode": "str",
+    "restart.command": "optional_str",
+    "recovery.enabled": "bool",
+    "plugins.seed_mode": "str",
+    "plugins.skip_scraper": "bool",
+    "plugins.seed_dir": "str",
+    "plugins.runtime_dir": "str",
+    "passthrough_dir": "str",
+    "migrations.enabled": "bool",
+    "migrations.dry_run": "bool",
+    "migrations.state_file": "str",
+    "migrations.pluginize_enabled": "bool",
+    "reload.idle_grace": "seconds",
+    "reload.max_wait": "seconds",
+    "models_api_cache_ttl": "int",
+    "backup_dir": "str",
+    "redis.url": "str",
+    "redis.session_ttl": "int",
+    "stream.probe_timeout": "seconds",
+    "stream.first_chunk_timeout": "seconds",
+    "stream.connect_timeout": "seconds",
+    "stream.done_drain_timeout": "seconds",
+    "stream.keepalive_interval": "seconds",
+    "stream.fast_fail_seconds": "seconds",
+    "stream.slow_first_chunk_warning": "seconds",
+    "agent.db_path": "str",
+    "agent.skills_dir": "str",
+    "agent.probe_allow_private": "bool",
 }
 
 # 数值字段的边界：越界一律拒绝，避免把转发调到不可用的状态
@@ -275,6 +349,54 @@ def check_audit(section: Any, path: str = "audit") -> List[Issue]:
     return issues
 
 
+def check_plugins(section: Any, path: str = "plugins") -> List[Issue]:
+    """校验顶层 plugins: 注册段"""
+    if section is None:
+        return []
+    if section == "auto":
+        return []
+    issues: List[Issue] = []
+    if isinstance(section, list):
+        for index, item in enumerate(section):
+            if not isinstance(item, str) or not item.strip():
+                issues.append(_error(f"{path}[{index}]", "插件 code 必须是非空字符串"))
+        return issues
+    if not isinstance(section, dict):
+        return [_error(path, "plugins 必须是 auto / 列表 / 对象")]
+
+    for name, value in section.items():
+        if name == "auto":
+            if not isinstance(value, bool):
+                issues.append(_error(f"{path}.auto", "auto 必须是 true/false"))
+            continue
+        if not valid_name(str(name)):
+            issues.append(_error(f"{path}.{name}", f"平台名不合法: {name}"))
+        if isinstance(value, str):
+            if not value.strip():
+                issues.append(_error(f"{path}.{name}", "插件 code 不能为空"))
+            continue
+        if not isinstance(value, dict):
+            issues.append(_error(f"{path}.{name}", "插件注册必须是 code 字符串或对象"))
+            continue
+        if not isinstance(value.get("code"), str) or not value["code"].strip():
+            issues.append(_error(f"{path}.{name}.code", "缺少插件 code"))
+    return issues
+
+
+def check_agent(section: Any, path: str = "agent") -> List[Issue]:
+    """校验顶层 agent: 段"""
+    if not isinstance(section, dict):
+        return [_error(path, "agent 必须是对象")]
+
+    issues: List[Issue] = []
+    for key, value in section.items():
+        if key not in AGENT_FIELDS:
+            issues.append(_warning(f"{path}.{key}", f"未知的 Agent 字段: {key}"))
+            continue
+        issues.extend(check_value(AGENT_FIELDS[key], key, value, f"{path}.{key}"))
+    return issues
+
+
 # 透传维度名与表达式：与 openai_proxy.passthrough.config 的规则保持一致
 _PASSTHROUGH_DIMENSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _PASSTHROUGH_EXPRESSION_RE = re.compile(r"^(body|query|header|path)\..+$")
@@ -380,6 +502,10 @@ def check_document(config: Any) -> List[Issue]:
     issues: List[Issue] = []
 
     platform_names = {name for name in config if name not in RESERVED_TOP_KEYS}
+    # 插件注册段里显式写出的平台名也算已知平台，避免别名指向被误报
+    plugins = config.get("plugins")
+    if isinstance(plugins, dict):
+        platform_names.update(name for name in plugins if name != "auto")
 
     aliases = config.get("all_aliases") or {}
     if aliases:
@@ -392,6 +518,10 @@ def check_document(config: Any) -> List[Issue]:
                 issues.extend(check_alias_selectors(selectors, f"all_aliases.{alias_name}"))
             issues.extend(check_alias_targets(aliases, platform_names))
 
+    runtime = config.get("runtime")
+    if runtime is not None and not isinstance(runtime, dict):
+        issues.append(_error("runtime", "runtime 必须是对象"))
+
     audit = config.get("audit")
     if audit is not None:
         issues.extend(check_audit(audit))
@@ -399,6 +529,24 @@ def check_document(config: Any) -> List[Issue]:
     passthrough = config.get("passthrough")
     if passthrough is not None:
         issues.extend(check_passthrough(passthrough))
+
+    agent = config.get("agent")
+    if agent is not None:
+        issues.extend(check_agent(agent))
+
+    plugins = config.get("plugins")
+    if plugins is not None:
+        issues.extend(check_plugins(plugins))
+
+    config_version = config.get("config_version")
+    if config_version is not None:
+        if not is_valid_version(config_version):
+            issues.append(_error("config_version", "config_version 必须是 3 段版本号，例如 2.0.0"))
+        elif is_newer(config_version):
+            issues.append(_error(
+                "config_version",
+                f"配置版本 {config_version} 高于当前网关支持的 {SUPPORTED_CONFIG_VERSION}",
+            ))
 
     for platform_name, platform_config in config.items():
         if platform_name in RESERVED_TOP_KEYS:
@@ -417,9 +565,9 @@ def split_issues(issues: List[Issue]) -> Tuple[List[Dict[str, str]], List[Dict[s
 
 def env_status(config: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
-    列出配置引用的环境变量与是否已设置
+    列出配置里 `${VAR}` 占位符引用的环境变量与是否已设置
 
-    只报告「是否存在」，绝不返回密钥内容。
+    只报告「是否存在」，绝不返回密钥内容；不再按平台名猜环境变量。
     """
     report: List[Dict[str, Any]] = []
     seen = set()
@@ -429,33 +577,31 @@ def env_status(config: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue
         api_key = platform_config.get("apiKey")
         placeholder = _ENV_PLACEHOLDER_RE.match(api_key) if isinstance(api_key, str) else None
+        if not placeholder:
+            continue
 
-        for name in _referenced_env_names(platform_name, placeholder):
-            if name in seen:
-                continue
-            seen.add(name)
-            report.append({
-                "env": name,
-                "platform": platform_name,
-                "source": "yaml_placeholder" if placeholder else "platform_name_convention",
-                "set": bool(os.getenv(name)),
-            })
+        name = _referenced_env_name(placeholder)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        report.append({
+            "env": name,
+            "platform": platform_name,
+            "source": "yaml_placeholder",
+            "set": bool(os.getenv(name)),
+        })
     return report
 
 
 # ---------- 内部 ----------
 
 
-def _referenced_env_names(platform_name: str, placeholder: Optional[re.Match]) -> List[str]:
-    """一个平台可能用到的环境变量名：yaml 占位符 + 平台名约定"""
-    names: List[str] = []
-    if placeholder:
-        var_name = placeholder.group(1)
-        names.append(var_name)
-        if not _ENV_NAME_RE.match(var_name):
-            names.pop()
-    names.append(f"{platform_name.upper()}_API_KEY")
-    return [name for name in names if _ENV_NAME_RE.match(name)]
+def _referenced_env_name(placeholder: Optional[re.Match]) -> str:
+    """占位符里的环境变量名；非法的直接丢弃"""
+    if not placeholder:
+        return ""
+    name = placeholder.group(1)
+    return name if _ENV_NAME_RE.match(name) else ""
 
 
 def _check_url(value: Any, path: str) -> List[Issue]:
@@ -474,6 +620,11 @@ def _check_secret(value: Any, path: str) -> List[Issue]:
     placeholder = _ENV_PLACEHOLDER_RE.match(value.strip())
     if placeholder:
         var_name = placeholder.group(1)
+        if var_name.startswith("secret:"):
+            secret_name = var_name.split(":", 1)[1]
+            if not re.match(r"^[A-Za-z0-9_.-]+$", secret_name):
+                return [_error(path, f"密钥名不合法: {secret_name}")]
+            return []
         if not _ENV_NAME_RE.match(var_name):
             return [_error(path, f"环境变量名不合法: {var_name}")]
         if not os.getenv(var_name):
@@ -528,13 +679,28 @@ def _check_plugin(value: Any, path: str) -> List[Issue]:
     if not isinstance(value, dict):
         return [_error(path, "plugin 必须是对象")]
     issues: List[Issue] = []
-    if not isinstance(value.get("code"), str) or not value["code"].strip():
+    code = value.get("code")
+    if not isinstance(code, str) or not code.strip():
         issues.append(_error(f"{path}.code", "plugin.code 必须是非空字符串"))
+    elif not re.match(r"^(plugin|builtin|dynamic|config|market)\.[A-Za-z0-9][A-Za-z0-9_.-]*$", code.strip()):
+        issues.append(_error(
+            f"{path}.code",
+            "plugin.code 必须是 builtin.<id> / dynamic.<id> / config.<id> / market.<id>",
+        ))
     args = value.get("args", {})
     if args and not isinstance(args, dict):
         issues.append(_error(f"{path}.args", "plugin.args 必须是对象"))
     if "scrape_url" in (args or {}) and not isinstance(args["scrape_url"], str):
         issues.append(_error(f"{path}.args.scrape_url", "scrape_url 必须是字符串"))
+    version = value.get("version")
+    if version is not None and (not isinstance(version, str) or not version.strip()):
+        issues.append(_error(f"{path}.version", "plugin.version 必须是非空字符串或省略"))
+    for flag in ("requires_api_key", "requires_base_url"):
+        if flag in value and not isinstance(value[flag], bool):
+            issues.append(_error(f"{path}.{flag}", f"{flag} 必须是 true/false"))
+    cache_timeout = value.get("cache_timeout")
+    if cache_timeout is not None:
+        issues.extend(check_value("seconds", "cache_timeout", cache_timeout, f"{path}.cache_timeout"))
     return issues
 
 
@@ -543,10 +709,13 @@ def _check_platform_completeness(name: str, config: Dict[str, Any], path: str) -
     issues: List[Issue] = []
     plugin = config.get("plugin")
     is_scraper = isinstance(plugin, dict) and "scrape_url" in (plugin.get("args") or {})
+    requires_api_key = plugin.get("requires_api_key", True) if isinstance(plugin, dict) else True
+    requires_base_url = plugin.get("requires_base_url", True) if isinstance(plugin, dict) else True
+    is_bootstrap = bool(config.get("bootstrap"))
 
-    if not config.get("baseUrl"):
+    if requires_base_url and not config.get("baseUrl"):
         issues.append(_error(f"{path}.baseUrl", "缺少 baseUrl，启动时该平台会被跳过"))
-    if not is_scraper and not config.get("apiKey"):
+    if requires_api_key and not is_scraper and not is_bootstrap and not config.get("apiKey"):
         issues.append(_error(f"{path}.apiKey", "缺少 apiKey 且不是爬虫模式，启动时该平台会被跳过"))
     if not plugin and not config.get("models"):
         issues.append(_warning(path, "既没有 plugin 也没有 models：启动时该平台会被跳过"))

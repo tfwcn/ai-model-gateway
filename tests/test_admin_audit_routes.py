@@ -1,7 +1,7 @@
 """管理接口单元测试 - /admin/usage、/admin/audit、/metrics
 
 约定：
-- 未配置 GATEWAY_API_KEY 时管理接口一律 403（默认关闭对外暴露）
+- 未配置 GATEWAY_API_KEY 且没有启动临时密钥时管理接口一律 403（默认关闭对外暴露）
 - 配置密钥后缺少/错误密钥 401
 - 不进入 lifespan：只验证路由与鉴权，不加载 models.yaml、不启动插件
 """

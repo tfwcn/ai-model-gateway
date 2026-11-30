@@ -35,6 +35,8 @@ from openai_proxy.config_store.document import ConfigDocument
 OPS = (
     "set_platform_field",
     "unset_platform_field",
+    "set_platform_plugin",
+    "unset_platform_plugin",
     "add_platform",
     "remove_platform",
     "add_model",
@@ -43,6 +45,11 @@ OPS = (
     "unset_model_field",
     "set_alias_selectors",
     "set_audit_field",
+    "set_runtime_field",
+    "set_agent_field",
+    "unset_agent_field",
+    "set_plugin_registration",
+    "remove_plugin_registration",
     "add_passthrough",
     "remove_passthrough",
     "set_passthrough_field",
@@ -52,7 +59,7 @@ OPS = (
 # 不允许通过界面增删的结构字段（增删走各自的专用操作）
 _PLATFORM_FIELD_OPS = {
     "models": "add_model / remove_model",
-    "plugin": "插件结构变化需要重启，界面不提供增删",
+    "plugin": "请使用 set_platform_plugin / unset_platform_plugin",
 }
 
 # 模型级不允许覆盖的字段（连接信息由平台统一提供）
@@ -219,6 +226,8 @@ def _apply_one(document: ConfigDocument, op: Dict[str, Any], index: int) -> List
     handlers = {
         "set_platform_field": _set_platform_field,
         "unset_platform_field": _unset_platform_field,
+        "set_platform_plugin": _set_platform_plugin,
+        "unset_platform_plugin": _unset_platform_plugin,
         "add_platform": _add_platform,
         "remove_platform": _remove_platform,
         "add_model": _add_model,
@@ -227,6 +236,11 @@ def _apply_one(document: ConfigDocument, op: Dict[str, Any], index: int) -> List
         "unset_model_field": _unset_model_field,
         "set_alias_selectors": _set_alias_selectors,
         "set_audit_field": _set_audit_field,
+        "set_runtime_field": _set_runtime_field,
+        "set_agent_field": _set_agent_field,
+        "unset_agent_field": _unset_agent_field,
+        "set_plugin_registration": _set_plugin_registration,
+        "remove_plugin_registration": _remove_plugin_registration,
         "add_passthrough": _add_passthrough,
         "remove_passthrough": _remove_passthrough,
         "set_passthrough_field": _set_passthrough_field,
@@ -259,6 +273,33 @@ def _unset_platform_field(document: ConfigDocument, op: Dict[str, Any]) -> List[
     before = platform.get(field)
     del platform[field]
     return [_change(op, f"platforms.{platform_name}.{field}", before, None)]
+
+
+def _set_platform_plugin(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """设置平台插件定义（code / args / version / cache_timeout）"""
+    platform_name = _require(op, "platform")
+    platform = _require_platform(document, platform_name)
+    plugin = op.get("plugin", op.get("value"))
+    path = f"platforms.{platform_name}.plugin"
+    if not isinstance(plugin, dict):
+        raise PatchError("plugin 必须是对象", path=path)
+    _validate_field(schema.PLATFORM_FIELDS, "plugin", plugin, path)
+
+    before = platform.get("plugin")
+    platform["plugin"] = normalize_value(plugin)
+    return [_change(op, path, before, plugin)]
+
+
+def _unset_platform_plugin(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """删除平台插件定义，保留静态模型条目"""
+    platform_name = _require(op, "platform")
+    platform = _require_platform(document, platform_name)
+    path = f"platforms.{platform_name}.plugin"
+    if "plugin" not in platform:
+        raise PatchError(f"平台 {platform_name} 没有 plugin 配置", path=path)
+    before = platform.get("plugin")
+    del platform["plugin"]
+    return [_change(op, path, before, None)]
 
 
 def _add_platform(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -422,6 +463,34 @@ def _set_alias_selectors(document: ConfigDocument, op: Dict[str, Any]) -> List[D
     return [_change(op, f"all_aliases.{alias_name}", before, [str(item) for item in selectors])]
 
 
+def _set_runtime_field(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """设置 runtime 段的点路径字段（例如 server.port / logging.level）"""
+    field = str(_require(op, "field") or "").strip()
+    if field not in schema.RUNTIME_FIELDS:
+        raise PatchError(
+            f"不支持的运行时字段: {field}（可用: {', '.join(sorted(schema.RUNTIME_FIELDS))}）",
+            path=f"runtime.{field}",
+        )
+    value = op.get("value")
+    _validate_field(schema.RUNTIME_FIELDS, field, value, f"runtime.{field}")
+
+    section = document.raw.get("runtime")
+    if section is None or not isinstance(section, dict):
+        section = CommentedMap()
+        document.raw["runtime"] = section
+    cursor = section
+    parts = field.split(".")
+    for part in parts[:-1]:
+        child = cursor.get(part)
+        if not isinstance(child, dict):
+            child = CommentedMap()
+            cursor[part] = child
+        cursor = child
+    before = cursor.get(parts[-1])
+    cursor[parts[-1]] = normalize_value(value)
+    return [_change(op, f"runtime.{field}", before, value)]
+
+
 def _set_audit_field(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[str, Any]]:
     field = _require(op, "field")
     if field not in schema.AUDIT_FIELDS:
@@ -438,6 +507,73 @@ def _set_audit_field(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[
     before = audit.get(field)
     audit[field] = value
     return [_change(op, f"audit.{field}", before, value)]
+
+
+def _set_agent_field(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """设置顶层 agent 段字段"""
+    field = _require(op, "field")
+    if field not in schema.AGENT_FIELDS:
+        raise PatchError(
+            f"不支持的 Agent 字段: {field}（可用: {', '.join(sorted(schema.AGENT_FIELDS))}）",
+            path=f"agent.{field}",
+        )
+    value = op.get("value")
+    _validate_field(schema.AGENT_FIELDS, field, value, f"agent.{field}")
+
+    section = _require_agent(document)
+    before = section.get(field)
+    section[field] = normalize_value(value)
+    return [_change(op, f"agent.{field}", before, value)]
+
+
+def _unset_agent_field(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """删除 agent 段字段"""
+    field = _require(op, "field")
+    section = _require_agent(document)
+    if field not in section:
+        raise PatchError(f"agent 没有字段 {field}", path=f"agent.{field}")
+    before = section.get(field)
+    del section[field]
+    return [_change(op, f"agent.{field}", before, None)]
+
+
+def _set_plugin_registration(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """注册一个平台插件；平台配置本身放在插件目录的 platform 段"""
+    platform_name = _require(op, "platform")
+    code = _require(op, "code")
+    if not schema.valid_name(platform_name):
+        raise PatchError(f"平台名不合法: {platform_name}", path=f"plugins.{platform_name}")
+    if not isinstance(code, str) or not code.strip():
+        raise PatchError("插件 code 不能为空", path=f"plugins.{platform_name}.code")
+    overrides = op.get("overrides") or {}
+    if not isinstance(overrides, dict):
+        raise PatchError("overrides 必须是对象", path=f"plugins.{platform_name}")
+
+    section = document.raw.get("plugins")
+    if not isinstance(section, dict):
+        section = CommentedMap()
+        if document.raw.get("plugins") == "auto":
+            section["auto"] = True
+        document.raw["plugins"] = section
+
+    before = section.get(platform_name)
+    entry = CommentedMap()
+    entry["code"] = quoted(code)
+    for key, value in overrides.items():
+        entry[str(key)] = normalize_value(value)
+    section[platform_name] = entry
+    return [_change(op, f"plugins.{platform_name}", before, _plain(entry))]
+
+
+def _remove_plugin_registration(document: ConfigDocument, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """移除一个平台插件注册"""
+    platform_name = _require(op, "platform")
+    section = document.raw.get("plugins")
+    if not isinstance(section, dict) or platform_name not in section:
+        raise PatchError(f"插件注册不存在: {platform_name}", path=f"plugins.{platform_name}")
+    before = section.get(platform_name)
+    del section[platform_name]
+    return [_change(op, f"plugins.{platform_name}", before, None)]
 
 
 # ---------- passthrough 段 ----------
@@ -644,6 +780,17 @@ def _new_audit(document: ConfigDocument) -> Any:
     audit = CommentedMap()
     document.raw["audit"] = audit
     return audit
+
+
+def _require_agent(document: ConfigDocument) -> Any:
+    """取顶层 agent 段，不存在时建一个块式映射"""
+    if not isinstance(document.raw, dict):
+        document.raw = CommentedMap()
+    section = document.raw.get("agent")
+    if section is None or not isinstance(section, dict):
+        section = CommentedMap()
+        document.raw["agent"] = section
+    return section
 
 
 def _require_passthrough_section(document: ConfigDocument) -> Any:

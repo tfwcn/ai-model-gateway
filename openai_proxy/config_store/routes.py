@@ -51,6 +51,8 @@ def schema_payload() -> Dict[str, Any]:
         "platform_fields": {field: kind for field, kind in schema.PLATFORM_FIELDS.items()},
         "model_fields": {field: kind for field, kind in schema.MODEL_FIELDS.items()},
         "audit_fields": {field: kind for field, kind in schema.AUDIT_FIELDS.items()},
+        "agent_fields": {field: kind for field, kind in schema.AGENT_FIELDS.items()},
+        "runtime_fields": {field: kind for field, kind in schema.RUNTIME_FIELDS.items()},
         "passthrough_fields": {field: kind for field, kind in schema.PASSTHROUGH_FIELDS.items()},
         "limits": {field: {"min": low, "max": high} for field, (low, high) in schema._LIMITS.items()},
         # 取值只有有限几种的字段：界面渲染成下拉，而不是让人在输入框里猜写法
@@ -60,6 +62,8 @@ def schema_payload() -> Dict[str, Any]:
             "platform": field_docs.docs_for(list(schema.PLATFORM_FIELDS), "platform"),
             "model": field_docs.docs_for(list(schema.MODEL_FIELDS), "model"),
             "audit": field_docs.docs_for(list(schema.AUDIT_FIELDS), "audit"),
+            "agent": field_docs.docs_for(list(schema.AGENT_FIELDS), "agent"),
+            "runtime": field_docs.docs_for(list(schema.RUNTIME_FIELDS), "runtime"),
             "passthrough": field_docs.docs_for(list(schema.PASSTHROUGH_FIELDS), "passthrough"),
         },
         "sections": config_guide.guide_sections(),

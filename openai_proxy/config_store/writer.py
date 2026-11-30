@@ -44,11 +44,21 @@ class ConfigWriter:
 
     # ---------- 写入 ----------
 
-    def write_text(self, text: str, note: str = "") -> Dict[str, Any]:
+    def write_text(
+        self,
+        text: str,
+        note: str = "",
+        expected_version: str = "",
+    ) -> Dict[str, Any]:
         """
         把新文本写回配置文件
 
-        流程：加锁 → 备份旧文件 → 校验新文本可解析 → 原子替换 → 清理过期备份
+        流程：加锁 → 校验版本 → 备份旧文件 → 校验新文本可解析 → 原子替换
+
+        Args:
+            text: 新配置文本
+            note: 备份备注
+            expected_version: 调用方看到的旧版本；期间被他人改动时拒绝写入
 
         Returns:
             {"backup": 备份文件名, "version_before": ..., "version_after": ...}
@@ -57,6 +67,8 @@ class ConfigWriter:
 
         with self._lock():
             version_before = _current_version(self.path)
+            if expected_version and version_before and version_before != expected_version:
+                raise ConfigWriteError("配置文件已被他人改动，请重新读取后再试")
             backup_name = self._backup_current(note)
             _atomic_write(self.path, text)
 

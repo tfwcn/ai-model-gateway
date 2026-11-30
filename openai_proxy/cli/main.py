@@ -96,7 +96,9 @@ class CliApp:
         命令行进程不是网关本身，所以不传 reload_callback；
         正在运行的网关默认会通过文件监听自动热重载，关闭监听时由用户手动调用 reload。
         """
-        backup_dir = args.backup_dir or os.getenv("CONFIG_BACKUP_DIR") or "data/config_backups"
+        from openai_proxy.runtime_settings import RuntimeSettings
+
+        backup_dir = args.backup_dir or RuntimeSettings.from_file(self._config_path(args)).get("backup_dir")
         return ConfigCommandService(
             config_file=self._config_path(args),
             backup_dir=backup_dir,

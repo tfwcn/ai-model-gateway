@@ -94,8 +94,8 @@ class TestBasics:
     """补丁的通用行为"""
 
     @pytest.mark.unit
-    def test_十种操作都被支持(self):
-        assert len(OPS) == 14
+    def test_所有操作都被支持(self):
+        assert len(OPS) == 21
 
     @pytest.mark.unit
     def test_源文档不会被补丁改动(self, document):
@@ -164,7 +164,7 @@ class TestPlatformFields:
         assert "add_model" in result.errors[0]["message"]
 
         result = apply(document, {"op": "set_platform_field", "platform": "example-platform", "field": "plugin", "value": {}})
-        assert "重启" in result.errors[0]["message"]
+        assert "set_platform_plugin" in result.errors[0]["message"]
 
     @pytest.mark.unit
     def test_新增平台必须提供完整连接信息(self, document):
@@ -350,3 +350,59 @@ class TestAtomicity:
         issues = _serialize_check(document)
 
         assert any("格式不稳定" in issue.message for issue in issues)
+
+
+class TestPluginRegistration:
+    """平台配置内聚到插件目录后，models.yaml 只存注册条目"""
+
+    @pytest.mark.unit
+    def test_新增与删除插件注册(self, document):
+        result = apply(document, {
+            "op": "set_plugin_registration",
+            "platform": "bundled-platform",
+            "code": "builtin.example-plugin",
+            "overrides": {"enabled": False, "weight": 3},
+        })
+        assert result.valid
+        text = result.document.dump()
+        assert "plugins:" in text
+        assert "code: \"builtin.example-plugin\"" in text
+
+        from openai_proxy.config_store.document import ConfigDocument
+
+        staged = ConfigDocument.from_text("models.yaml", result.document.dump())
+        removed = apply(staged, {
+            "op": "remove_plugin_registration",
+            "platform": "bundled-platform",
+        })
+        assert removed.valid
+        assert "bundled-platform" not in removed.document.dump()
+
+
+class TestRuntimeSection:
+    """runtime 点路径字段"""
+
+    @pytest.mark.unit
+    def test_设置runtime点路径(self, document):
+        result = apply(document, {
+            "op": "set_runtime_field", "field": "server.port", "value": 9000,
+        })
+
+        assert result.document.runtime == {"server": {"port": 9000}}
+        assert result.summary()["valid"] is True
+
+    @pytest.mark.unit
+    def test_未知runtime字段被拒绝(self, document):
+        result = apply(document, {
+            "op": "set_runtime_field", "field": "server.whatever", "value": 1,
+        })
+
+        assert "不支持的运行时字段" in result.errors[0]["message"]
+
+    @pytest.mark.unit
+    def test_runtime类型错误被拒绝(self, document):
+        result = apply(document, {
+            "op": "set_runtime_field", "field": "server.port", "value": "not-a-number",
+        })
+
+        assert result.summary()["valid"] is False

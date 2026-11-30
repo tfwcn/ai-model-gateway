@@ -164,7 +164,7 @@ class TestEnvStatus:
     """环境变量状态（只报告存在性）"""
 
     @pytest.mark.unit
-    def test_占位符与平台名约定都会被检查(self, sample_file, monkeypatch):
+    def test_env_status_checks_yaml_placeholders(self, sample_file, monkeypatch):
         monkeypatch.setenv("EXAMPLE_PLATFORM_API_KEY", "x")
         monkeypatch.delenv("EXAMPLE_PLATFORM2_API_KEY", raising=False)
 
@@ -180,3 +180,18 @@ class TestEnvStatus:
     def test_状态里不含密钥取值(self, sample_file, monkeypatch):
         monkeypatch.setenv("EXAMPLE_PLATFORM_API_KEY", "super-secret-value")
         assert "super-secret-value" not in str(ConfigDocument.load(sample_file).env_status())
+
+
+class TestDescription:
+    """平台备注字段：只展示，不参与转发"""
+
+    @pytest.mark.unit
+    def test_平台描述进入脱敏视图(self, sample_file):
+        document = ConfigDocument.load(sample_file)
+        document.platform("example-platform")["description"] = "内部测试平台"
+
+        view = ConfigDocument.from_text(sample_file, document.dump()).view()
+
+        platform = next(item for item in view["platforms"] if item["name"] == "example-platform")
+        assert platform["description"] == "内部测试平台"
+        assert "description" in view["editable"]["platform_fields"]

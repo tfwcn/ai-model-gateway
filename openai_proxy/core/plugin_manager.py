@@ -1,31 +1,40 @@
+import asyncio
+import importlib
+import json
+import logging
 import os
 import re
-import logging
-from typing import List, Dict, Any
-import importlib
-import asyncio
-import inspect
+from typing import Any, Dict, List, Optional
+
+from openai_proxy.core.base_plugin import PLUGIN_API_VERSION
+from openai_proxy.core.dynamic_plugins import DynamicPluginLoader
+from openai_proxy.core.plugin_registry import PluginDescriptor, PluginRegistry
 
 logger = logging.getLogger(__name__)
 
-class PluginManager:
-    """插件管理器 - 负责加载和执行插件"""
 
-    def __init__(self):
-        """初始化插件管理器"""
-        self._plugins = {}  # 存储插件实例，key为平台名称
+class PluginManager:
+    """插件管理器 - 负责解析、加载和执行插件
+
+    新架构下按 `plugin.code` 交给 PluginRegistry 解析；无法识别的旧写法
+    仍然走 `importlib.import_module`，保证现有配置和测试不被破坏。
+    """
+
+    def __init__(
+        self,
+        registry: Optional[PluginRegistry] = None,
+        loader: Optional[DynamicPluginLoader] = None,
+    ):
+        self.registry = registry or PluginRegistry.from_env()
+        self.loader = loader or DynamicPluginLoader()
+        # 平台名（或旧式模块名）→ 插件实例
+        self._plugins: Dict[str, Any] = {}
+        # 用于判断是否需要重建实例：code + 文件哈希 + 配置 + 凭据
+        self._signatures: Dict[str, str] = {}
 
     @staticmethod
     def resolve_env_vars(value: str) -> str:
-        """
-        解析并替换字符串中的环境变量占位符 ${VAR_NAME}
-
-        Args:
-            value: 包含环境变量占位符的字符串
-
-        Returns:
-            替换后的字符串，如果环境变量不存在则保留原占位符
-        """
+        """解析并替换字符串中的环境变量占位符 ${VAR_NAME}"""
         if not isinstance(value, str):
             return value
 
@@ -33,170 +42,237 @@ class PluginManager:
             var_name = match.group(1)
             return os.getenv(var_name, match.group(0))
 
-        # 使用正则表达式匹配 ${VAR_NAME} 格式的占位符
-        pattern = r'\$\{([^}]+)\}'
-        return re.sub(pattern, replace_match, value)
+        return re.sub(r"\$\{([^}]+)\}", replace_match, value)
 
-    async def create_plugin_instance(self, plugin_config: Dict[str, Any]) -> Any:
-        """
-        创建插件实例（不获取模型列表）
+    # ---------- 创建 ----------
 
-        Args:
-            plugin_config: 插件配置字典
-
-        Returns:
-            插件实例
-        """
-        try:
-            plugin_code = plugin_config.get('code')
-            if not plugin_code:
-                logger.warning("插件配置缺少 code 字段")
-                return None
-
-            # 动态导入插件模块
-            module = importlib.import_module(plugin_code)
-
-            # 尝试不同的可能的类名格式
-            plugin_module_name = plugin_code.split('.')[-1]
-            possible_class_names = [
-                plugin_module_name.capitalize() + 'Plugin',
-                plugin_module_name.title().replace(' ', '') + 'Plugin',
-                plugin_module_name.upper() + 'Plugin',
-                'OpenRouterPlugin',
-                'ModelScopePlugin',
-                'NVIDIAPlugin',
-            ]
-
-            plugin_class = None
-            for class_name in possible_class_names:
-                if hasattr(module, class_name):
-                    plugin_class = getattr(module, class_name)
-                    break
-
-            if plugin_class is None:
-                logger.error(f"插件 {plugin_code} 缺少对应的插件类，尝试了以下类名: {possible_class_names}")
-                return None
-
-            # 从环境变量获取API密钥
-            platform_name = plugin_module_name.upper()
-            api_key = os.getenv(f"{platform_name}_API_KEY")
-
-            # 获取缓存超时配置
-            cache_timeout = plugin_config.get('cache_timeout', 300)
-
-            # 检查是否已有插件实例，如果有则复用
-            if plugin_module_name in self._plugins:
-                logger.debug(f"复用已有的插件实例: {plugin_code}")
-                return self._plugins[plugin_module_name]
-
-            # 创建新的插件实例
-            logger.debug(f"创建新的插件实例: {plugin_code}")
-            logger.debug(f"plugin_config keys: {list(plugin_config.keys()) if plugin_config else 'None'}")
-            if plugin_config and 'args' in plugin_config:
-                logger.debug(f"plugin_config args keys: {list(plugin_config['args'].keys())}")
-            logger.debug(f"调用 plugin_class with api_key={api_key is not None}, cache_ttl={cache_timeout}, plugin_config type={type(plugin_config)}")
-            plugin_instance = plugin_class(api_key=api_key, cache_ttl=cache_timeout, plugin_config=plugin_config)
-            # 存储插件实例
-            self._plugins[plugin_module_name] = plugin_instance
-            logger.info(f"✓ 插件实例 {plugin_code} 已创建")
-            return plugin_instance
-
-        except Exception as e:
-            logger.error(f"创建插件实例 {plugin_code} 时发生错误: {e}")
+    async def create_plugin_instance(
+        self,
+        plugin_config: Dict[str, Any],
+        platform_name: Optional[str] = None,
+        api_key: Optional[str] = None,
+        base_url: Optional[str] = None,
+        force: bool = False,
+    ) -> Any:
+        """创建（或复用）插件实例，不调用 get_models"""
+        plugin_code = (plugin_config or {}).get("code")
+        if not plugin_code:
+            logger.warning("插件配置缺少 code 字段")
             return None
 
-    async def load_plugin_models(self, plugin_config: Dict[str, Any]) -> List[str]:
-        """
-        加载插件并获取模型列表
+        cache_ttl = (plugin_config or {}).get("cache_timeout", 300)
+        descriptor = self.registry.resolve(plugin_code)
+        if descriptor is not None:
+            if descriptor.plugin_api > PLUGIN_API_VERSION:
+                logger.error(
+                    f"插件 {plugin_code} 需要契约版本 {descriptor.plugin_api}，"
+                    f"当前只支持 {PLUGIN_API_VERSION}"
+                )
+                return None
+            return await self._create_registered(
+                descriptor, plugin_config, platform_name, api_key, base_url, cache_ttl, force
+            )
 
-        Args:
-            plugin_config: 插件配置字典
+        return await self._create_legacy(
+            str(plugin_code), plugin_config, platform_name, api_key, base_url, cache_ttl, force
+        )
 
-        Returns:
-            模型ID列表
-        """
+    async def _create_registered(
+        self,
+        descriptor: PluginDescriptor,
+        plugin_config: Dict[str, Any],
+        platform_name: Optional[str],
+        api_key: Optional[str],
+        base_url: Optional[str],
+        cache_ttl: int,
+        force: bool,
+    ) -> Any:
+        key = platform_name or descriptor.plugin_id
+        signature = self._signature(descriptor, plugin_config, api_key, base_url)
+        existing = self._plugins.get(key)
+        if existing is not None and not force and self._signatures.get(key) == signature:
+            logger.debug(f"复用插件实例: {descriptor.code} ({key})")
+            return existing
+
+        instance = self.loader.create_instance(
+            descriptor,
+            plugin_config,
+            api_key=api_key,
+            base_url=base_url,
+            cache_ttl=cache_ttl,
+        )
+        if instance is None:
+            # 新实例失败时保留旧实例，避免一次坏改动把线上插件打掉
+            if existing is not None:
+                logger.error(f"插件 {descriptor.code} 重载失败，继续使用旧实例")
+                return existing
+            return None
+
+        if existing is not None:
+            await self._close_instance(existing)
+        self._plugins[key] = instance
+        self._signatures[key] = signature
+        logger.info(f"✓ 插件实例已创建: {descriptor.code} ({key})")
+        return instance
+
+    async def _create_legacy(
+        self,
+        plugin_code: str,
+        plugin_config: Dict[str, Any],
+        platform_name: Optional[str],
+        api_key: Optional[str],
+        base_url: Optional[str],
+        cache_ttl: int,
+        force: bool,
+    ) -> Any:
+        """旧写法：importlib 导入模块，按模块名猜类名"""
+        key = platform_name or plugin_code.split(".")[-1]
+        signature = self._signature(None, plugin_config, api_key, base_url) + f":{plugin_code}"
+        existing = self._plugins.get(key)
+        if existing is not None and not force and self._signatures.get(key) == signature:
+            return existing
+
         try:
-            plugin_code = plugin_config.get('code')
-            if not plugin_code:
-                logger.warning("插件配置缺少 code 字段")
-                return []
-
-            # 动态导入插件模块
             module = importlib.import_module(plugin_code)
-
-            # 获取API密钥（从环境变量或配置中）
-            api_key = None
-
-            # 尝试不同的可能的类名格式
-            plugin_module_name = plugin_code.split('.')[-1]
-            possible_class_names = [
-                plugin_module_name.capitalize() + 'Plugin',  # 默认格式：modelscope -> ModelscopePlugin
-                plugin_module_name.title().replace(' ', '') + 'Plugin',  # modelscope -> ModelScopePlugin
-                plugin_module_name.upper() + 'Plugin',  # nvidia -> NVIDIAPlugin
-                'OpenRouterPlugin',  # 特殊处理 OpenRouter
-                'ModelScopePlugin',  # 特殊处理 ModelScope
-                'NVIDIAPlugin',  # 特殊处理 NVIDIA
-            ]
-
-            plugin_class = None
-            plugin_class_name = None
-
-            for class_name in possible_class_names:
-                if hasattr(module, class_name):
-                    plugin_class = getattr(module, class_name)
-                    plugin_class_name = class_name
-                    break
-
+            plugin_class = self._legacy_class(module, plugin_code)
             if plugin_class is None:
-                logger.error(f"插件 {plugin_code} 缺少对应的插件类，尝试了以下类名: {possible_class_names}")
-                return []
+                return existing
+            kwargs = {
+                "api_key": api_key if api_key is not None else "",
+                "cache_ttl": cache_ttl,
+                "plugin_config": plugin_config,
+            }
+            # 旧测试/旧插件的构造函数不一定接受 base_url
+            if base_url is not None:
+                kwargs["base_url"] = base_url
+            instance = plugin_class(**kwargs)
+        except Exception as exc:  # noqa: BLE001 - 插件失败保留旧实例
+            logger.error(f"创建插件实例 {plugin_code} 时发生错误: {exc}")
+            return existing
 
-            # 从环境变量获取API密钥
-            platform_name = plugin_module_name.upper()
-            api_key = os.getenv(f"{platform_name}_API_KEY")
+        if existing is not None:
+            await self._close_instance(existing)
+        self._plugins[key] = instance
+        self._signatures[key] = signature
+        logger.info(f"✓ 旧式插件实例已创建: {plugin_code}")
+        return instance
 
-            # 获取缓存超时配置，默认300秒
-            # 注意：cache_timeout 从插件配置顶层读取，不在 args 中
-            cache_timeout = plugin_config.get('cache_timeout', 300)
+    # ---------- 加载模型 ----------
 
-            # 检查是否已有插件实例，如果有则复用（保留状态如 initial_scrape_completed）
-            if plugin_module_name in self._plugins:
-                logger.debug(f"复用已有的插件实例: {plugin_code}")
-                plugin_instance = self._plugins[plugin_module_name]
-            else:
-                # 创建新的插件实例
-                # 每个不同的 plugin_config 都会创建新实例，实现缓存隔离
-                logger.debug(f"创建新的插件实例: {plugin_code}")
-                plugin_instance = plugin_class(api_key=api_key, cache_ttl=cache_timeout, plugin_config=plugin_config)
-                # 存储插件实例（使用模块名作为key）
-                self._plugins[plugin_module_name] = plugin_instance
-
-            # 调用异步方法
-            models = await plugin_instance.get_models(plugin_config)
-
-            # 将模型对象转换为字符串列表
-            model_ids = []
-            for model in models:
-                if hasattr(model, 'model_id'):
-                    model_ids.append(model.model_id)
-                else:
-                    model_ids.append(str(model))
-
-            logger.info(f"插件 {plugin_code} 成功加载 {len(model_ids)} 个模型")
-            return model_ids
-
-        except Exception as e:
-            logger.error(f"加载插件 {plugin_code} 时发生错误: {e}")
+    async def load_plugin_models(
+        self,
+        plugin_config: Dict[str, Any],
+        platform_name: Optional[str] = None,
+        api_key: Optional[str] = None,
+        base_url: Optional[str] = None,
+    ) -> List[str]:
+        """加载插件并获取模型列表"""
+        plugin_code = (plugin_config or {}).get("code")
+        if not plugin_code:
             return []
 
+        instance = await self.create_plugin_instance(
+            plugin_config,
+            platform_name=platform_name,
+            api_key=api_key,
+            base_url=base_url,
+        )
+        if instance is None:
+            return []
+
+        try:
+            models = await instance.get_models(plugin_config)
+            model_ids: List[str] = []
+            for model in models or []:
+                if hasattr(model, "model_id"):
+                    model_ids.append(str(model.model_id))
+                elif isinstance(model, dict):
+                    model_ids.append(str(model.get("id") or model.get("model") or model.get("name")))
+                else:
+                    model_ids.append(str(model))
+            logger.info(f"插件 {plugin_code} 成功加载 {len(model_ids)} 个模型")
+            return model_ids
+        except Exception as exc:  # noqa: BLE001 - 加载失败返回空列表
+            logger.error(f"加载插件 {plugin_code} 时发生错误: {exc}", exc_info=True)
+            return []
+
+    # ---------- 实例管理 ----------
+
     def get_plugin(self, platform_name: str) -> Any:
-        """
-        获取指定平台的插件实例
-
-        Args:
-            platform_name: 平台名称（如 'nvidia', 'openrouter'）
-
-        Returns:
-            插件实例，如果不存在则返回 None
-        """
+        """获取指定平台的插件实例"""
         return self._plugins.get(platform_name)
+
+    def list_instances(self) -> Dict[str, Any]:
+        """当前已创建的插件实例（排障用）"""
+        return dict(self._plugins)
+
+    async def invalidate(self, platform_name: str, close: bool = True) -> None:
+        """丢弃某个平台的实例，下次加载时重建"""
+        instance = self._plugins.pop(platform_name, None)
+        self._signatures.pop(platform_name, None)
+        if instance is not None and close:
+            await self._close_instance(instance)
+        logger.info(f"插件实例已失效: {platform_name}")
+
+    async def remove(self, platform_name: str) -> None:
+        """平台被删除时关闭并移除实例"""
+        await self.invalidate(platform_name, close=True)
+
+    async def close_all(self) -> None:
+        """服务关闭时收尾所有插件"""
+        for name in list(self._plugins):
+            await self.invalidate(name, close=True)
+
+    # ---------- 内部 ----------
+
+    @staticmethod
+    def _signature(
+        descriptor: Optional[PluginDescriptor],
+        plugin_config: Dict[str, Any],
+        api_key: Optional[str],
+        base_url: Optional[str],
+    ) -> str:
+        payload = {
+            "config": plugin_config or {},
+            "api_key": api_key or "",
+            "base_url": base_url or "",
+        }
+        file_hash = descriptor.file_hash() if descriptor is not None else ""
+        return f"{file_hash}:{json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)}"
+
+    @staticmethod
+    async def _close_instance(instance: Any) -> None:
+        """优先调用插件的 close()，旧插件回退 stop_scheduler()"""
+        closer = getattr(instance, "close", None)
+        try:
+            if callable(closer):
+                result = closer()
+                if asyncio.iscoroutine(result):
+                    await result
+                return
+            stopper = getattr(instance, "stop_scheduler", None)
+            if callable(stopper):
+                result = stopper()
+                if asyncio.iscoroutine(result):
+                    await result
+        except Exception as exc:  # noqa: BLE001 - 收尾失败不能阻塞替换
+            logger.warning(f"关闭插件实例失败: {exc}")
+
+    @staticmethod
+    def _legacy_class(module: Any, plugin_code: str) -> Optional[type]:
+        module_name = plugin_code.split(".")[-1]
+        candidates = [
+            getattr(module, "PLUGIN_CLASS", "") if isinstance(getattr(module, "PLUGIN_CLASS", ""), str) else "",
+            module_name.capitalize() + "Plugin",
+            module_name.title().replace(" ", "") + "Plugin",
+            module_name.upper() + "Plugin",
+            "OpenRouterPlugin",
+            "ModelScopePlugin",
+            "NVIDIAPlugin",
+        ]
+        for class_name in candidates:
+            if class_name and hasattr(module, class_name):
+                return getattr(module, class_name)
+        logger.error(f"插件 {plugin_code} 缺少对应的插件类，尝试了: {candidates}")
+        return None
+

@@ -11,14 +11,14 @@
 """
 import json
 import logging
-import os
 import time
 from typing import Any, Dict, Optional, Sequence
+from openai_proxy.runtime_settings import RuntimeSettings
 
 logger = logging.getLogger(__name__)
 
 # 首块耗时告警阈值（秒）：超过即单独打一条 WARNING，便于检索慢请求
-SLOW_FIRST_CHUNK_WARNING = float(os.getenv("SLOW_FIRST_CHUNK_WARNING", "15"))
+SLOW_FIRST_CHUNK_WARNING = float(RuntimeSettings.from_file("models.yaml").get("stream.slow_first_chunk_warning"))
 
 # 输出/输入 token 字段：不同上游、不同协议的命名不一致
 _OUTPUT_TOKEN_KEYS = ("completion_tokens", "output_tokens")

@@ -7,13 +7,16 @@ from typing import Any, Dict, List
 
 SECTIONS: List[Dict[str, str]] = [
     {
-        "title": "models.yaml 里只有四类东西",
+        "title": "models.yaml 的顶层段",
         "body": "\n".join([
-            "1. 平台段：顶层每个键就是一个平台（平台名允许数字开头），值里写 baseUrl、apiKey、models、超时与权重等。",
-            "2. all_aliases：模型组昵称 → 它指向哪些模型。不是平台。",
-            "3. audit：审计与用量统计的设置。不是平台。",
-            "4. passthrough：第三方接口透传。每个键是一条路由，对外前缀必须 /proxy/ 开头，"
-            "剩余路径与查询串原样转发到 upstream。维度写在 dimensions 里，键名就是汇总时的分组名。",
+            "1. runtime：服务级开关与默认值（管理台、接口开关、看门狗、重启、插件目录、迁移等）。",
+            "2. agent：Agent 的 enabled / model / system_prompt；不限制轮次与时长，用停止按钮结束。",
+            "3. audit：审计与用量统计的设置。",
+            "4. passthrough：第三方接口透传。推荐一条路由一个文件放在 data/passthrough/<路由名>.yaml；"
+            "对外前缀必须 /proxy/ 开头，剩余路径与查询串原样转发到 upstream。"
+            "维度写在 dimensions 里，键名就是汇总时的分组名；description 只用于备注。",
+            "5. plugins 与平台段：平台配置优先放插件目录的 platform.yaml；旧写法可以继续写在顶层。"
+            "all_aliases 是模型组昵称，不是平台。",
             "既没有 models 也没有 plugin 的平台会在启动时被跳过（预演会警告）。",
         ]),
     },
@@ -43,10 +46,12 @@ SECTIONS: List[Dict[str, str]] = [
         "body": "\n".join([
             "热重载做的事：重读 models.yaml、构建一份完整的新配置快照、重建平台与模型表、替换别名表、替换透传路由表、清空 /v1/models 缓存；"
             "连接池、正在进行的流、模型被拉黑的内存状态都保留。",
-            "必须重启才干净：新增/删除平台、任何 plugin 结构（插件实例按模块名复用，改 args 不会喂给已存在的实例）、"
-            "以及 audit 段的每一个字段（audit 只在启动时应用一次）。",
-            "环境变量的默认值（超时类、审计开关、METRICS_LABEL_MODEL）都在启动时读，改 .env 必须重启。",
-            "默认会监听 models.yaml：手改保存后自动做一次热重载；也可以用 CONFIG_WATCH_ENABLED=false 关闭监听，"
+            "热重载会重建新增/删除的平台与插件实例；插件 args、plugin 注册与平台参数都立即生效。"
+            "仍然必须重启的只有 audit 段的每一个字段（audit 只在启动时应用一次）。",
+            "runtime: 里的服务级开关在启动时读；平台自己的超时/权重/重试写在 platform.yaml，改完热重载即可。",
+            "环境变量只作为部署与测试兜底（例如 CONFIG_WATCH_ENABLED、SERVICE_RESTART_ENABLED）；"
+            "日常配置应写在 models.yaml 的 runtime: 段。",
+            "默认会监听 models.yaml：手改保存后自动做一次热重载；也可以在 runtime.watcher 里关闭监听，"
             "改为点「进程内重载配置」（或 CLI 重载）手动生效。",
             "网关永不自行重启：需要重启时页面、日志和命令都只提示。",
         ]),

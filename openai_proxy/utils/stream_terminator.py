@@ -13,13 +13,13 @@
 """
 import asyncio
 import logging
-import os
 from typing import AsyncIterator, Optional
+from openai_proxy.runtime_settings import RuntimeSettings
 
 logger = logging.getLogger(__name__)
 
 # 转发完 [DONE] 之后，还愿意为「可能跟在后面的尾片（usage）」多等多少秒
-DEFAULT_DRAIN_TIMEOUT = float(os.getenv("SSE_DONE_DRAIN_TIMEOUT", "0.5"))
+DEFAULT_DRAIN_TIMEOUT = float(RuntimeSettings.from_file("models.yaml").get("stream.done_drain_timeout"))
 
 # SSE 终止标记：data 行的完整取值就是这个字符串
 DONE_MARKER = "[DONE]"

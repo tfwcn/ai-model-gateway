@@ -1,6 +1,8 @@
 # 🖥️ 管理台前端
 
-`/admin/ui/` 是一个纯静态管理页：看用量与性能、下钻审计明细、**编辑模型配置**（不用再手改 `models.yaml`）。
+`/admin/ui/` 是 Nuxt 4 管理台（Nuxt UI + ECharts）：看用量与性能、下钻审计明细、编辑模型配置。
+
+开发与构建见 [admin-ui/README.md](../admin-ui/README.md)。生产环境先执行 `cd admin-ui && npm run generate`，FastAPI 会优先挂载 `.output/public`。
 
 它不是独立服务，只是 `/admin/*` 接口的另一个客户端：所有数据与校验都来自后端，前端只负责呈现和把改动翻译成补丁操作。
 
@@ -11,7 +13,7 @@
 - [怎么打开](#怎么打开)
 - [安全边界](#安全边界)
 - [常见报错](#常见报错)
-- [五个标签页](#五个标签页)
+- [六个标签页](#六个标签页)
 - [提示与消息](#提示与消息)
 - [字段字典：这一页本身就是文档](#字段字典这一页本身就是文档)
 - [改配置的正确流程](#改配置的正确流程)
@@ -27,27 +29,50 @@
 http://<网关地址>:<端口>/admin/ui/
 ```
 
-打开后在右上角输入 `GATEWAY_API_KEY` 并点「连接」。密钥只存在浏览器 `sessionStorage`：
-关掉标签页就没了，不会写进 URL、不会写进 localStorage。
+打开后先进入**登录页**：输入启动日志里的**临时密钥**，或长期使用的 `GATEWAY_API_KEY`，再点「连接」。
+连接成功后进入管理台，右上角只显示一个连接状态图标：绿色表示已连接，红色表示已断开；点击图标可重新输入或更换密钥。
 
-密钥框**永远是空的**（已连接的状态只写在框外的提示与 placeholder 上），而且密钥只能是 ASCII：
+每次服务启动会生成一把临时管理密钥，控制台会打印类似：
+
+```text
+管理台: http://127.0.0.1:8000/admin/ui/
+临时密钥: gw_tmp_xxxxxxxxxxxxxxxxx
+直接打开: http://127.0.0.1:8000/admin/ui/#gw_key=gw_tmp_xxxxxxxxxxxxxxxxx
+密钥文件: /app/data/admin_temp_key.json
+有效期: 直到服务重启（仅限 /admin 与 /metrics）
+```
+
+- 临时密钥只用于 `/admin/*` 与 `/metrics`，不会进入 `/v1/*`、`/proxy/*` 数据面；
+- 服务重启后旧密钥失效，并自动生成新密钥；
+- 密钥同时写入 `data/admin_temp_key.json`（权限 `0600`），终端刷没了可以随时 `cat` 找回；
+- 正常关闭服务时会删除这个文件，异常退出可能残留，但旧密钥已经随进程失效；
+- 反代部署可设置 `ADMIN_UI_PUBLIC_URL`，让启动横幅打印公网地址；
+- 直接运行 `uvicorn` 且改了端口时，请同时设置 `PORT`，或直接用 `ADMIN_UI_PUBLIC_URL` 指定完整入口；
+- 临时密钥按进程生成：多 worker 部署时每个 worker 会生成不同密钥并覆盖同一个文件，请改用 `GATEWAY_API_KEY`，或固定单 worker 运行。
+
+直接打开带 `#gw_key=` 的链接时，前端会自动填入密钥并立即从地址栏清除。密钥只存在浏览器
+`sessionStorage`：关掉标签页就没了，不会写进 `localStorage`；启动链接里的片段也不会发给服务端。
+
+密钥输入框只在登录页出现，不会常驻顶栏；密钥框**永远是空的**，而且密钥只能是 ASCII：
 HTTP 请求头装不下中文与全角符号，页面会在发请求之前把不合法的密钥拦下来。
 
-网关本身不会自行重启：需要重启时页面只会提示，由你自己动手。
+网关本身不会自行重启：需要重启时页面只会提示，由你自己动手。重启后旧的临时密钥会失效，
+请查看新的启动日志或 `data/admin_temp_key.json`。
 
 ## 安全边界
 
 | 内容 | 是否需要密钥 |
 | --- | --- |
 | 静态壳（HTML/JS/CSS） | 不需要（里面没有任何数据） |
-| `/admin/*` 数据接口 | 需要 `Authorization: Bearer <GATEWAY_API_KEY>`，且统一用 POST |
+| `/admin/*` 数据接口 | 需要 `Authorization: Bearer <GATEWAY_API_KEY 或启动临时密钥>`，且统一用 POST |
 | `/metrics` | 需要 |
-| `/v1/*` 与 `/proxy/*` 数据接口 | 需要管理密钥或任意一把用户级密钥 |
+| `/v1/*` 与 `/proxy/*` 数据接口 | 需要管理密钥或任意一把用户级密钥；临时密钥不适用于这里 |
 
-- 网关未配置 `GATEWAY_API_KEY` 时，数据接口一律 `403 {"error":{"code":"admin_disabled"}}`，页面会直接告诉你原因；
-- 密钥缺失或错误 → `401`；
+- 未配置 `GATEWAY_API_KEY` 时，管理接口使用启动时生成的临时密钥；没有有效临时密钥则返回 `403 {"error":{"code":"admin_disabled"}}`；
+- 密钥缺失、错误或临时密钥已随服务重启失效 → `401`；
 - 用户级密钥访问管理接口 → `403 {"error":{"code":"forbidden"}}`；
-- **密钥内容永不下发到浏览器**：配置视图只给出它引用的环境变量名，以及那个变量「是否已设置」；
+- **长期管理密钥内容永不下发到浏览器**：配置视图只给出它引用的环境变量名，以及那个变量「是否已设置」；
+- 临时密钥是完整管理权限，文件权限固定为 `0600`；不要把它纳入备份、镜像或公开日志；
 - 用户级密钥在 SQLite 里加密保存，可通过 `POST /admin/users/key` 取回，列表只显示可读前缀。
 
 只想暴露转发接口的部署，可以整体关掉前端与配置接口：
@@ -64,17 +89,18 @@ CONFIG_API_ENABLED=false    # 不提供 /admin/config/*
 | `密钥里有不能放进请求头的字符：「…」(U+XXXX)` | 密钥框里混进了中文或全角符号：HTTP 请求头只接受可打印的 ASCII | 清空密钥框，只粘贴 ASCII 密钥 |
 | `本标签页里保存的密钥不合法…已清除` | 这个标签页之前存过不合法的密钥（旧版本会把框里的提示文字当成密钥保存） | 按提示重新输入一次密钥，之后所有请求都正常 |
 | `无法连接网关：…` | 网关没启动、端口不对，或反代没有转发 `/admin/*` | 核对地址与端口，见 [怎么打开](#怎么打开) |
-| `密钥缺失或不正确：请在右上角重新输入 GATEWAY_API_KEY` | 输入的密钥与网关的 `GATEWAY_API_KEY` 不一致 | 重新输入；仍然 401 就核对网关配置 |
-| `网关未配置 GATEWAY_API_KEY，管理接口已关闭` | 网关没有设置管理密钥 | 设置 `GATEWAY_API_KEY` 后自行重启 |
+| `连接已断开：密钥失效…` | 密钥不对，或服务重启后旧临时密钥已失效 | 点击右上角红色状态图标回到登录页重新输入；临时密钥可从新的启动日志或 `data/admin_temp_key.json` 取回 |
+| `连接已断开：当前密钥没有管理权限…` | 用户级密钥不能访问 `/admin/*` | 点击右上角状态图标，改用 `GATEWAY_API_KEY` 或临时密钥 |
+| `连接已断开：网关未开放管理接口` | 管理台已关闭，或临时密钥尚未生成/已被清理 | 确认 `ADMIN_UI_ENABLED=true`，查看启动日志里的临时密钥；或配置 `GATEWAY_API_KEY` 后自行重启 |
 
 > 浏览器原生的 `Failed to read the 'headers' property from 'RequestInit': String contains non ISO-8859-1 code point`
 > 属于第一类问题：现在密钥在进入请求头之前就会被检查，页面上直接给出是哪个字符，不会再抛这种看不懂的错误。
 
-## 五个标签页
+## 六个标签页
 
 ### 用户密钥
 
-- `GATEWAY_API_KEY` 只用来连接管理台，不要发给普通用户；
+- `GATEWAY_API_KEY` 或启动日志里的临时密钥只用来连接管理台，不要发给普通用户；
 - 在这里填写用户标签并点「生成密钥」，密钥会加密保存在 SQLite；
   新密钥旁有「复制」按钮，浏览器不允许自动复制时会自动选中并提示手动复制；
 - 也可以通过 `POST /admin/users/key`（body `{"name":"user-a"}`）按用户名取回密钥；
@@ -113,7 +139,7 @@ CONFIG_API_ENABLED=false    # 不提供 /admin/config/*
 每个页签都有自己的查询按钮；页签上方的「查询全部」会刷新所有页签。
 时间范围默认当月（本月 1 日到今天）；清空日期即可查全部永久数据。
 页面按「概览 / 维度汇总」两个页签组织，默认进入概览；
-当前标签和页内页签会写进地址栏（`#usage/dimensions`、`#audit/aggregate`），刷新或分享链接都能回到同一处。
+当前页面写在地址栏（如 `/admin/ui/usage`、`/admin/ui/config`），页内页签使用 `?tab=dimensions` / `?tab=aggregate`，刷新或分享链接都能回到同一处。
 30 天内的明细、聚合和趋势统一在「审计明细」页查看。
 
 ### 提示与消息
@@ -134,7 +160,7 @@ CONFIG_API_ENABLED=false    # 不提供 /admin/config/*
 每次尝试的耗时、首块、探测、状态码、错误分类、是否被禁用、`[DONE]` 是否已转发、tokens。
 链路内容长在表格自己的滚动区域里，页面不会因此多出第二条滚动条。
 
-**明细默认保留 30 天**（`AUDIT_RETENTION_DAYS`），更早的行会在启动时与运行中定期清理；
+**明细默认保留 30 天**（`audit.retention_days`），更早的行会在启动时与运行中定期清理；
 页面默认查询最近 30 天；更长时间范围的全量用量到「用量与性能」页查看。
 
 页面分「审计明细 / 聚合 / 趋势」两个页签，一次只显示一张长表：
@@ -155,11 +181,16 @@ CONFIG_API_ENABLED=false    # 不提供 /admin/config/*
 
 读的是脱敏视图：平台名、`baseUrl`、密钥引用的环境变量名与是否已设置、权重、超时、重试次数、首块/探测超时、黑名单、插件（含是否爬虫模式）、模型条目与它们的覆盖字段。
 
-布局是**分模块折叠**的：每个平台、别名段、`audit` 段、透传路由、新增平台/透传各是一个可折叠区块，默认折叠。
+平台配置从插件目录自动发现，不需要在页面注册插件：每个 `data/plugins/*/<id>/platform.yaml` 对应一个可折叠的「插件平台」区块。
+编辑后点该区块的「保存平台」即可写回 `platform.yaml`，后端会先备份、校验，再尝试热更新。
+
+除插件平台外，别名段、`Agent` 段、`audit` 段、透传路由也各是一个可折叠区块，默认折叠；透传路由来自 `data/passthrough/*.yaml`，每条路由独立保存；
+旧版本直接写在 `models.yaml` 里的平台仍会单独显示在「models.yaml 内联平台（旧写法）」一节。
 折叠状态下一行摘要就够判断要不要展开，例如：
 
 ```text
-▸ 平台：example-platform   权重 10 · 120s · 重试 3 · 模型 2 · 爬虫模式
+▸ 插件平台：example-platform   config.example-platform · 2 个模型
+  权重 10 · 120s · 重试 3 · 爬虫模式
 ▸ 模型组别名（2）           指向从下拉里挑；整列表覆盖会丢掉附着在这些行上的注释
 ▸ 审计段（audit）           已开启 · 保留 30 天
 ```
@@ -197,7 +228,9 @@ CONFIG_API_ENABLED=false    # 不提供 /admin/config/*
 - 删除静态模型条目（`remove_model`）
 - **别名（模型组的昵称）**：配置页最下方的「模型组别名（N）」区块。已有别名的指向是一排**标签**（完整显示 `平台名|模型名`，不会被输入框截断）＋「选一个加进来…」下拉（候选是 `all` / 整个平台 / 单个模型 / 插件灌进来的模型）＋「清空这一行」，改完点「覆盖别名指向」；**新建别名**用最后一行（占位符写着「别名，例如 cheap」）→ 填别名 + 挑指向 → 「新增别名」。插件运行时灌进来的模型（不在配置文档里）也在候选里，写法是 `平台名|模型名`，没有手填入口
 - `audit:` 段字段（`set_audit_field`）
-- 新增平台 / 删除平台（`add_platform` / `remove_platform`，改完需要你自行重启）。新增平台那一块里：平台名、`baseUrl`、密钥占位符要打字，**模型条目一次填一个**（填一个点「加一项」，变成带 × 的标签，回车也等于「加一项」），不再写 `model-a, model-b` 这种容易写错的逗号串
+- 保存插件平台：插件区块里的改动先计入「N 处待保存」，点「保存平台」直接写回该插件目录的 `platform.yaml`；写盘前自动备份并校验，成功后触发优雅热更新
+- 新增平台：不再在页面注册插件，放到 `data/plugins/<来源>/<id>/platform.yaml` 就会自动出现；也可以用 Agent 生成插件草稿
+- 删除平台：只有旧写法的内联平台还在页面上提供「删除平台」；插件平台通过停用 `enabled` 或移除插件目录处理
 
 只有 CLI 提供、页面上没有的操作：无 —— 10 个补丁操作页面与 CLI 都能用。
 （页面里「删除该字段（回落）」= `unset_platform_field` / `unset_model_field`；
@@ -209,7 +242,7 @@ CONFIG_API_ENABLED=false    # 不提供 /admin/config/*
 
 页面上改配置的操作顺序：
 
-1. 右上角输入 `GATEWAY_API_KEY` → 连接
+1. 右上角输入 `GATEWAY_API_KEY` 或启动日志里的临时密钥 → 连接
 2. 「模型配置」标签页里展开目标平台（点摘要行），找到目标区块 → **加入改动**（改动进入待提交清单，可以逐条撤掉）
 3. **差异自动出现**：改动一进清单就替你预演一次（只读，不写盘；连着改几条会合成一次）。
    看「改了哪些字段」「配置文件里改动的行」、校验错误与警告、`需要重启` 标记
@@ -272,7 +305,7 @@ CONFIG_API_ENABLED=false    # 不提供 /admin/config/*
 - 模型级 `weight` 只有「该平台第一个条目」的值会被采用：平台内部按 `models` 列表顺序尝试，不按权重排序。
 - `enable_tool_call_conversion` 写在平台级当前不会被读取，只有写在模型条目的覆盖里才生效。
 - `audit:` 段的**每一个**字段都要重启才生效（`audit` 只在启动时应用一次），页面上会逐字段标注。
-- `metrics_label_model` 写在 `models.yaml` 里没有运行时效果：真正的开关是环境变量 `METRICS_LABEL_MODEL`。
+- `metrics_label_model` 在启动时读取一次，改完需要重启。
 
 ## 改配置的正确流程
 
@@ -285,7 +318,9 @@ CONFIG_API_ENABLED=false    # 不提供 /admin/config/*
 并发保护：请求带 `If-Match: "<version>"`。如果你在编辑期间别人也改了配置，
 后端返回 `409`，页面会刷新出最新配置并清空待提交清单，**不会覆盖别人的改动**。
 
-需要重启的情况（`needs_restart=true`）：新增/删除平台、改动 `plugin` 结构、改动 `audit:` 段。
+需要重启的情况（`needs_restart=true`）：改动 `audit:` 段。插件平台配置保存后会自动热更新。
+插件注册是自动发现：带 `platform.yaml` 的插件目录会出现在模型配置页，页面不维护 `plugins:` 注册关系。
+`baseUrl`、`apiKey`、权重、超时、模型条目等字段直接在该文件中编辑，保存后立即生效。
 页面只提示「需要你自行重启服务才会完全生效」，不会自己重启。
 
 爬虫平台（插件带 `scrape_url`）的模型由插件灌入，删除条目会被拒绝，必须改用 `blacklist` 屏蔽。
@@ -303,49 +338,59 @@ CONFIG_API_ENABLED=false    # 不提供 /admin/config/*
 
 写盘前一定会通过序列化自检（结构一致 + 二次往返格式稳定），自检不过就不写盘。
 
+## 手动重启服务
+
+右上角「重启服务」按钮会调用：
+
+```text
+POST /admin/restart
+{"confirm": true}
+```
+
+只接受管理密钥。重启会中断正在进行的请求，所以按钮会先二次确认。
+
+重启模式：
+
+- `runtime.restart.mode: auto`：默认 `exec`，当前进程替换成 `start.sh`，Docker/裸进程都适用
+- `exec`：默认；当前进程直接替换成 `start.sh`
+- `exit`：只退出，依赖 Docker/systemd 重启
+- `spawn`：由 helper 等待旧进程退出后执行 `start.sh`
+- `runtime.restart.command` 可以覆盖默认的 `bash start.sh`
+
+配套接口：
+
+```text
+GET /admin/restart/status
+```
+
+返回当前模式、命令和日志路径。`start.sh` 会重新检查依赖、按需构建前端并启动服务。
+
 ## 关闭前端
 
 ```bash
 ADMIN_UI_ENABLED=false
 ```
 
-关掉后 `/admin/ui/` 返回 404，`/admin/*` 数据接口不受影响，仍然可以用 CLI 或 curl 操作。
+关掉后 `/admin/ui/` 返回 404，也不会生成临时管理密钥；`/admin/*` 数据接口仍可由 `GATEWAY_API_KEY` 保护，
+或用 CLI 与 curl 操作。
 
 ## 技术构成
 
 ```text
-web/
-  index.html          静态壳：标签页 + 密钥输入
-  style.css           样式，深浅色自适应
-  API.md              前后端字段契约（改接口必须同步）
-  js/
-    app.js            入口：标签切换、统一提示
-    api.js            请求层：密钥、错误规整
-    toast.js          悬浮提示 + 顶栏最近 10 条消息（超时进度条、未读角标）
-    ui.js             排版小工具：表格、卡片、表单控件、可折叠筛选区
-    date_range.js     日期范围控件：起止日期与折叠摘要
-    tabs.js           页内页签：同一时刻只显示一块内容，切回来不重新请求
-    column_prefs.js   表格显示列开关：指标列可隐藏 / 显示，选择记在浏览器
-    charts.js         canvas 折线图/柱状图（不依赖任何图表库）
-    config_fields.js  配置表单 → 补丁操作
-    option_controls.js 取值控件：能列选项的字段一律不给自由输入框
-    diff_view.js      待提交清单与差异的排版：状态/位置/原/新 四列对齐，新增绿 修改黄 删除红
-    view_usage.js     用量与性能
-    view_audit.js     审计明细
-    view_users.js     用户密钥
-    view_config.js    模型配置（改动一进清单就自动预演，差异实时显示）
-    view_backups.js   备份与回滚
+admin-ui/
+  app/
+    components/LegacyAdmin.client.vue  Nuxt UI 外壳 + 现有 DOM 视图挂载
+    plugins/echarts.client.ts          ECharts Nuxt 插件
+    legacy/js/                         现有业务视图（后续逐页迁移为 Vue）
+    assets/legacy.css                  现有样式
+  nuxt.config.ts                       Nuxt UI、ECharts、开发代理、baseURL
+  .output/public/                      `npm run generate` 的静态产物
 ```
 
-没有构建步骤、没有外部 CDN、没有第三方依赖：改完文件刷新页面即可。
+- UI：`@nuxt/ui`
+- 图表：`echarts` / `vue-echarts`
+- 构建：`npm run generate`
+- FastAPI 挂载：`/admin/ui` → `admin-ui/.output/public`
+- 开发代理：`/admin`、`/v1`、`/proxy`、`/metrics` → `http://127.0.0.1:8000`
 
-挂载逻辑在 `openai_proxy/service.py` 的 `_mount_admin_ui()`，静态目录由
-`openai_proxy/admin_ui.py` 的 `AdminUiStatic` 提供：响应带 `Cache-Control: no-cache`，
-浏览器每次都用之前都会回源确认版本（未变化的文件走 304），不会把旧版前端缓存住。
-
-## 相关文档
-
-- [审计与用量统计](AUDIT.md)
-- [命令行管理工具](CONFIG_CLI.md)
-- [接口契约](../web/API.md)
-- [配置指南](CONFIGURATION_GUIDE.md)
+后续新页面直接写 Vue 组件；`app/legacy/` 只用于尚未迁移的旧视图。

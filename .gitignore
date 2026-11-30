@@ -17,3 +17,5 @@ openspec/
 __pycache__/
 data/
 logs/
+# 配置写入锁（运行时生成）
+*.yaml.lock

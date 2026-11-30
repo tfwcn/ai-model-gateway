@@ -15,7 +15,7 @@ modelscope:
   baseUrl: "https://dashscope.aliyuncs.com/api/v1"
   apiKey: "${MODELSCOPE_API_KEY}"
   plugin:
-    code: "plugin.modelscope"
+    code: "builtin.modelscope"
     cache_timeout: 3600 # 缓存过期时间（秒）
     args:
       scrape_url: "https://www.modelscope.cn/models?filter=inference_type&page=1&sort=default&tabKey=task"
@@ -80,16 +80,6 @@ modelscope:
 1. 检查日志中的错误信息
 2. 尝试手动访问 `scrape_url` 确认页面可访问
 3. 调整 `scraper_timeout` 参数
-
-## 与旧版本的兼容性
-
-本次更新是**破坏性变更**（Breaking Change）：
-
-- 移除了静态模型列表配置
-- 移除了 API 获取方式
-- 必须配置 `scrape_url` 才能正常工作
-
-如果你仍需要使用静态模型列表，可以在 `models` 字段中手动配置，但建议使用爬虫方式以获取最新的模型列表。
 
 ## 示例代码
 

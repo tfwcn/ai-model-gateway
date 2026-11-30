@@ -48,11 +48,11 @@ class TestModelScopePluginInit:
         assert plugin.scraper_timeout == 45
         assert plugin.headless is False
 
-    def test_init_from_env(self):
-        """测试从环境变量获取 API 密钥"""
+    def test_api_key_from_platform_config(self):
+        """密钥由平台配置传入，插件不直接读环境变量"""
         os.environ['MODELSCOPE_API_KEY'] = 'env-key'
-        plugin = ModelScopePlugin(scrape_url="https://www.modelscope.cn/models")
-        assert plugin.api_key == 'env-key'
+        plugin = ModelScopePlugin(api_key='config-key')
+        assert plugin.api_key == 'config-key'
 
     def test_init_without_api_key_and_scrape_url(self):
         """测试没有 API 密钥和爬虫URL时初始化"""

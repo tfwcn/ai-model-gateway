@@ -1,14 +1,15 @@
 """日志工具模块 - 提供安全的日志记录功能"""
 
 import logging
-import os
 import re
 from typing import Any, Dict
+
+from openai_proxy.log_config import get_logging_settings
 
 logger = logging.getLogger(__name__)
 
 _BASE64_DATA_URL_RE = re.compile(r'data:[^;]+;base64,[A-Za-z0-9+/=]+')
-_LONG_STR_THRESHOLD = int(os.getenv('LOG_MAX_STR_LEN', '500'))
+_LONG_STR_THRESHOLD = get_logging_settings().max_str_len
 
 
 def sanitize_payload(data: Any, max_str_len: int = _LONG_STR_THRESHOLD) -> Any:

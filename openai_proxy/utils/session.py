@@ -6,6 +6,10 @@ import redis.asyncio as redis
 
 logger = logging.getLogger(__name__)
 
+# 会话存储的兜底默认值；正常路径由服务层从 runtime.redis 传入
+DEFAULT_REDIS_URL = "redis://localhost:6379"
+DEFAULT_SESSION_TTL = 86400
+
 
 class SessionStore:
     """
@@ -33,8 +37,9 @@ class RedisSessionStore(SessionStore):
     """
 
     def __init__(self, redis_url: Optional[str] = None, default_ttl: Optional[int] = None):
-        self.redis_url = redis_url or os.getenv("REDIS_URL", "redis://localhost:6379")
-        self.default_ttl = default_ttl or int(os.getenv("RESPONSES_SESSION_TTL", "86400"))
+        # 配置由服务层统一从 runtime.redis 读取后传入；这里只兜底，避免模块 import 顺序问题
+        self.redis_url = redis_url or DEFAULT_REDIS_URL
+        self.default_ttl = int(default_ttl or DEFAULT_SESSION_TTL)
         self.redis_client = redis.from_url(self.redis_url, decode_responses=True)
         self._available = True
 

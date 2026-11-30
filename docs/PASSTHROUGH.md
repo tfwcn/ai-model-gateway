@@ -7,27 +7,42 @@
 
 ## 1. 配置
 
-在 `models.yaml` 顶层增加 `passthrough:` 段：
+推荐一条路由一个文件，放在 `data/passthrough/<路由名>.yaml`（目录可用
+`runtime.passthrough_dir` 改）：
+
+```yaml
+# data/passthrough/example-service.yaml
+description: "示例透传路由"
+enabled: true
+prefix: "/proxy/example-service"
+upstream: "https://api.example.com/v1"
+apiKey: "${EXAMPLE_PLATFORM_API_KEY}"
+timeout: 300
+connect_timeout: 10
+body_limit: 16777216
+forward_headers:
+  - "x-request-id"
+extra_headers:
+  X-API-Version: "2026-01-01"
+dimensions:
+  model: "body.model"
+  size: "body.size"
+  quality: "body.quality"
+```
+
+文件名就是路由名；新增/删除文件后由配置监听自动热重载。
+
+也兼容 `models.yaml` 原有的顶层写法：
 
 ```yaml
 passthrough:
   example-service:
-    enabled: true
-    prefix: "/proxy/example-service"
+    description: "示例透传路由"
     upstream: "https://api.example.com/v1"
-    apiKey: "${EXAMPLE_PLATFORM_API_KEY}"
-    timeout: 300
-    connect_timeout: 10
-    body_limit: 16777216
-    forward_headers:
-      - "x-request-id"
-    extra_headers:
-      X-API-Version: "2026-01-01"
-    dimensions:
-      model: "body.model"
-      size: "body.size"
-      quality: "body.quality"
 ```
+
+两处同名时**以 `data/passthrough/` 里的文件为准**，可以先把一条路由拆到文件里，
+确认没问题后再从 `models.yaml` 删除。
 
 路径映射：
 
@@ -40,15 +55,29 @@ passthrough:
 
 | 字段 | 说明 |
 | --- | --- |
+| `description` | 备注说明，只展示，不参与转发 |
 | `prefix` | 对外前缀，必须以 `/proxy/` 开头；不写默认 `/proxy/<路由名>` |
 | `upstream` | 上游基地址，剩余路径与查询串原样拼在它后面 |
-| `apiKey` | 上游密钥；支持 `${ENV_VAR}`，也支持 `PASSTHROUGH_<路由名>_API_KEY` |
+| `apiKey` | 上游密钥；只支持 `${ENV_VAR}` 或 `${secret:NAME}` 占位符 |
 | `auth_header` / `auth_prefix` | 上游鉴权头名称与前缀，默认 `Authorization` / `Bearer ` |
 | `timeout` / `connect_timeout` | 总超时与连接超时（秒） |
 | `body_limit` | 允许缓存的请求体上限，超过返回 413 |
 | `forward_headers` | 额外放行的客户端请求头；`Authorization` 永不转发 |
 | `extra_headers` | 固定附加到上游请求的头 |
 | `dimensions` | 从请求里提取的汇总维度 |
+
+管理接口按路由独立预演与保存：
+
+```text
+GET    /admin/passthrough
+GET    /admin/passthrough/{name}
+POST   /admin/passthrough/{name}/config/plan
+POST   /admin/passthrough/{name}/config/apply
+POST   /admin/passthrough
+DELETE /admin/passthrough/{name}
+```
+
+写盘前会备份到 `data/config_backups/passthrough/<路由名>/`。
 
 ---
 

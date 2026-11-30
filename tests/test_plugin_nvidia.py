@@ -36,11 +36,11 @@ class TestNVIDIAPluginInit:
         plugin = NVIDIAPlugin(api_key="test-key")
         assert plugin.api_key == "test-key"
 
-    def test_init_from_env(self):
-        """测试从环境变量获取 API 密钥"""
+    def test_api_key_from_platform_config(self):
+        """密钥由平台配置传入，插件不直接读环境变量"""
         os.environ['NVIDIA_API_KEY'] = 'env-key'
-        plugin = NVIDIAPlugin()
-        assert plugin.api_key == 'env-key'
+        plugin = NVIDIAPlugin(api_key='config-key')
+        assert plugin.api_key == 'config-key'
 
     def test_init_without_api_key(self):
         """测试没有 API 密钥时初始化"""

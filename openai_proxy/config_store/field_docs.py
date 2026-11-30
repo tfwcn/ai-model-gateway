@@ -102,6 +102,12 @@ FIELD_DOCS: Dict[str, FieldDoc] = {
         "当前只有非流式响应会真正改写，流式没有可观察的差异。",
     ),
     # ---------- 上游与模型清单 ----------
+    "description": FieldDoc(
+        "备注说明",
+        "只用来写人看的备注，不参与转发与路由。",
+        "字符串", "空", 'description: "企业内部测试平台"', RELOAD,
+        "适合记录用途、负责人、申请单号等；管理台会原样展示。",
+    ),
     "baseUrl": FieldDoc(
         "上游入口",
         "上游聊天端点前缀：调用时拼成 <baseUrl>/chat/completions，所以一般写到 /v1 这一层。",
@@ -114,9 +120,8 @@ FIELD_DOCS: Dict[str, FieldDoc] = {
         "上游请求的 Bearer 密钥来源。",
         "字符串或 ${ENV_VAR} 占位符", "非爬虫模式必填；爬虫模式可省略",
         'apiKey: "${EXAMPLE_PLATFORM_API_KEY}"', RELOAD,
-        "优先级：环境变量 {平台名大写}_API_KEY 高于 yaml 里的值。yaml 写的 ${VAR} 如果那个变量没设置，"
-        "会把字面量 ${VAR} 当密钥发出去（上游返回 401，进而可能拉黑该模型）。"
-        "管理台和接口永远不返回密钥内容，只告诉你引用了哪个环境变量、它是否已设置。",
+        "只认 yaml 里写的 ${VAR}；不再按平台名猜环境变量。${VAR} 没设置时占位符会原样保留，"
+        "上游鉴权会失败（401）；管理台和接口永远不返回密钥内容，只告诉你引用了哪个环境变量、它是否已设置。",
     ),
     "models": FieldDoc(
         "静态模型条目",
@@ -138,7 +143,7 @@ FIELD_DOCS: Dict[str, FieldDoc] = {
         "对象（code / cache_timeout / args）", "不配置即为纯静态平台",
         "plugin:\n    code: \"plugin.example_plugin\"\n    cache_timeout: 300\n    args:\n      page_size: 50", RESTART,
         "cache_timeout 写在 plugin 顶层（和 code 同级），不配置即 300 秒；写在 args 里不会被读到。"
-        "插件的密钥来自环境变量 {插件模块名大写}_API_KEY，不读平台的 apiKey。插件实例按模块名复用，"
+        "插件参数里的密钥用 ${ENV_VAR} 或 ${secret:NAME} 占位符，不按模块名猜环境变量。插件实例按模块名复用，"
         "改 args 不重启不会喂给已存在的实例。args.scrape_url 存在即爬虫模式：不要求 apiKey，且禁止删除模型条目。",
     ),
     # ---------- audit 段（与平台字段同名时要按所属段落取，例如 enabled） ----------
@@ -207,16 +212,69 @@ AUDIT_DOCS: Dict[str, FieldDoc] = {
         "指标带模型标签",
         "是否让 Prometheus 的指标多带一个 model 标签（爬虫模式下标签组合会爆炸，默认关掉）。",
         "true/false", "false", "metrics_label_model: false", RESTART,
-        "写在 models.yaml 里目前没有运行时效果：标签集在指标注册时就定死了，真正的开关是环境变量 "
-        "METRICS_LABEL_MODEL + 重启。改这里只会让文件与运行状态不一致。",
+        "启动时读取一次，改完需要重启。爬虫模式下模型组合很多，打开前先确认 Prometheus 能承受。",
     ),
 }
 
 # 平台级与模型级共用同一份语义；audit 段单独一份（enabled 在两边含义完全不同）
+RUNTIME_DOCS: Dict[str, FieldDoc] = {
+    "server.host": FieldDoc(
+        "监听地址", "服务绑定到哪个网卡；容器里一般是 0.0.0.0。",
+        "IP 或主机名", "0.0.0.0", "server:\n    host: 0.0.0.0", RESTART,
+    ),
+    "server.port": FieldDoc(
+        "监听端口", "网关对外端口；改完需要重启，start.sh 也要用同一个端口。",
+        "整数", "8000", "server:\n    port: 8000", RESTART,
+    ),
+    "logging.level": FieldDoc(
+        "日志等级", "DEBUG / INFO / WARNING / ERROR / CRITICAL。",
+        "字符串", "INFO", "logging:\n    level: INFO", RELOAD,
+    ),
+    "logging.console": FieldDoc(
+        "控制台日志", "是否同时打印到终端；生产可以关掉只写文件。",
+        "true/false", "true", "logging:\n    console: true", RELOAD,
+    ),
+    "api.agent_enabled": FieldDoc(
+        "Agent 接口", "关闭后 /admin/agent/* 不再注册。",
+        "true/false", "true", "api:\n    agent_enabled: true", RESTART,
+    ),
+    "restart.mode": FieldDoc(
+        "重启方式", "auto / exec / spawn / exit；容器里通常用 exec。",
+        "字符串", "auto", "restart:\n    mode: exec", RESTART,
+    ),
+    "restart.preflight": FieldDoc(
+        "重启前自检", "重启前先编译并导入项目，失败就不重启。",
+        "true/false", "true", "restart:\n    preflight: true", RESTART,
+    ),
+    "watcher.config_enabled": FieldDoc(
+        "配置文件监听", "监听 models.yaml 与透传路由文件并自动热重载。",
+        "true/false", "true", "watcher:\n    config_enabled: true", RESTART,
+    ),
+    "watcher.watchdog_enabled": FieldDoc(
+        "插件看门狗", "监听插件目录与 VERSION，变化后热重载。",
+        "true/false", "true", "watcher:\n    watchdog_enabled: true", RESTART,
+    ),
+    "plugins.skip_scraper": FieldDoc(
+        "跳过爬虫", "启动时直接用缓存的模型列表，适合离线或快速启动。",
+        "true/false", "false", "plugins:\n    skip_scraper: false", RELOAD,
+    ),
+    "passthrough_dir": FieldDoc(
+        "透传路由目录", "一条路由一个 yaml 文件的目录。",
+        "路径", "data/passthrough", "passthrough_dir: data/passthrough", RESTART,
+    ),
+}
+
 _SCOPES = {"platform": FIELD_DOCS, "model": FIELD_DOCS, "audit": AUDIT_DOCS, "passthrough": {}}
+_SCOPES["runtime"] = RUNTIME_DOCS
 
 
 PASSTHROUGH_DOCS: Dict[str, FieldDoc] = {
+    "description": FieldDoc(
+        "备注说明",
+        "只用来写人看的备注，不参与转发。",
+        "字符串", "空", 'description: "Memory worker 图片生成入口"', RELOAD,
+        "适合记录调用方、用途、负责人等；管理台会原样展示。",
+    ),
     "enabled": FieldDoc(
         "是否启用透传",
         "关掉后这个前缀不再转发，请求会落到 404。",
@@ -241,7 +299,7 @@ PASSTHROUGH_DOCS: Dict[str, FieldDoc] = {
         "替换客户端 Authorization 的密钥来源；客户端密钥永远不会被转发到上游。",
         "字符串或 ${ENV_VAR} 占位符", "不写则不带上游鉴权（并给 warning）",
         "apiKey: \"${EXAMPLE_PLATFORM_API_KEY}\"", RELOAD,
-        "也支持按路由名约定的环境变量 PASSTHROUGH_<路由名>_API_KEY；管理台只显示环境变量名与是否已设置。",
+        "只认 yaml 里写的 ${VAR} 或 ${secret:NAME}，不按路由名猜环境变量；管理台只显示引用了哪个变量、是否已设置。",
     ),
     "auth_header": FieldDoc(
         "鉴权头名称",
@@ -292,7 +350,28 @@ PASSTHROUGH_DOCS: Dict[str, FieldDoc] = {
     ),
 }
 
+AGENT_DOCS: Dict[str, FieldDoc] = {
+    "enabled": FieldDoc(
+        "启用 Agent",
+        "关闭后 /admin/agent/* 的对话与工具仍可见，但不会再调用模型。",
+        "true / false", "true", "agent:\n  enabled: true", RELOAD,
+    ),
+    "model": FieldDoc(
+        "Agent 模型",
+        "Agent 自身使用的模型选择器，支持别名、平台、platform|model 与裸模型名。",
+        "选择器字符串", "优先别名 agent，其次 bootstrap 平台", "agent:\n  model: \"agent\"", RELOAD,
+        "找不到时回退到 bootstrap 选择器，并在对话里提示。",
+    ),
+    "system_prompt": FieldDoc(
+        "系统提示覆盖",
+        "完全替换内置的系统提示；留空使用内置提示。",
+        "字符串", "空", "agent:\n  system_prompt: \"你是数据源助手\"", RELOAD,
+        "覆盖后内置的工具规则不再注入，请自行保留安全约束。",
+    ),
+}
+
 _SCOPES["passthrough"] = PASSTHROUGH_DOCS
+_SCOPES["agent"] = AGENT_DOCS
 
 
 def doc_for(field: str, scope: str = "platform") -> Dict[str, Any]:
@@ -322,7 +401,7 @@ def docs_for(fields: List[str], scope: str = "platform") -> Dict[str, Dict[str, 
 
 def documented_fields() -> List[str]:
     """所有已写字典的字段名（测试用它对照白名单）"""
-    return sorted(set(FIELD_DOCS) | set(AUDIT_DOCS) | set(PASSTHROUGH_DOCS))
+    return sorted(set(FIELD_DOCS) | set(AUDIT_DOCS) | set(PASSTHROUGH_DOCS) | set(AGENT_DOCS))
 
 
 def enum_fields() -> Dict[str, Dict[str, Any]]:
@@ -332,7 +411,7 @@ def enum_fields() -> Dict[str, Dict[str, Any]]:
     界面对这些字段渲染下拉框（而不是让人在输入框里猜写法），说明与选项同一份来源。
     """
     result: Dict[str, Dict[str, Any]] = {}
-    for table in (FIELD_DOCS, AUDIT_DOCS):
+    for table in (FIELD_DOCS, AUDIT_DOCS, AGENT_DOCS):
         for field, doc in table.items():
             if doc.values:
                 result[field] = {"values": list(doc.values), "allow_none": doc.allow_none}
@@ -343,5 +422,6 @@ def missing_documentation(fields: List[str]) -> List[str]:
     """哪些字段还没有说明（测试用它保证界面不会出现「能改但没解释」的字段）"""
     return [
         field for field in fields
-        if field not in FIELD_DOCS and field not in AUDIT_DOCS and field not in PASSTHROUGH_DOCS
+        if field not in FIELD_DOCS and field not in AUDIT_DOCS
+        and field not in PASSTHROUGH_DOCS and field not in AGENT_DOCS
     ]

@@ -1,0 +1,21 @@
+{
+  "name": "ai-model-gateway-admin",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "nuxt build",
+    "dev": "nuxt dev",
+    "generate": "nuxt generate",
+    "preview": "nuxt preview",
+    "postinstall": "nuxt prepare",
+    "postgenerate": "node scripts/fix-static.mjs"
+  },
+  "dependencies": {
+    "@nuxt/ui": "^4.13.1",
+    "echarts": "^6.1.0",
+    "marked": "^17.0.6",
+    "nuxt": "^4.7.0",
+    "vue": "^3.5.45",
+    "vue-router": "^5.4.0"
+  }
+}

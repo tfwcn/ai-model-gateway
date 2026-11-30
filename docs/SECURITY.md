@@ -105,7 +105,7 @@ spec:
 
 网关有两类密钥：
 
-- **管理密钥**：`GATEWAY_API_KEY`，管理台与 `/admin/*`、`/metrics` 使用；
+- **管理密钥**：`GATEWAY_API_KEY`，管理台与 `/admin/*`、`/metrics` 使用；也可以使用启动时生成、重启后轮换的临时管理密钥；
 - **用户级密钥**：在管理台「用户密钥」页新增/删除，只访问 `/v1/*` 与 `/proxy/*`，用于按用户统计流量。
 
 ```env
@@ -291,7 +291,7 @@ groups:
 部署前请确认：
 
 - [ ] API 密钥通过环境变量或 Secrets 管理
-- [ ] `GATEWAY_API_KEY` 已设置并用于客户端认证
+- [ ] `GATEWAY_API_KEY` 已设置并用于客户端认证，或确认临时管理密钥文件 `data/admin_temp_key.json` 仅运维可读
 - [ ] `.env` 文件已添加到 `.gitignore`
 - [ ] 生产环境启用了 HTTPS
 - [ ] 配置了速率限制

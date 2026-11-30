@@ -3,7 +3,6 @@
 import asyncio
 import aiohttp
 import logging
-import os
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
 import json
@@ -37,6 +36,13 @@ class NVIDIAModel:
 class NVIDIAPlugin(BasePlugin):
     """NVIDIA API 平台插件"""
 
+    PLUGIN_CLASS = "NVIDIAPlugin"
+    plugin_id = "nvidia"
+    plugin_api = 1
+    kind = "scrape"
+    requires_api_key = True
+    requires_base_url = True
+
     def __init__(
         self,
         api_key: Optional[str] = None,
@@ -50,7 +56,7 @@ class NVIDIAPlugin(BasePlugin):
         初始化 NVIDIA 插件
 
         Args:
-            api_key: API 密钥，如果为 None 则从环境变量获取
+            api_key: API 密钥，由平台配置传入
             base_url: API 基础URL，如果为 None 则使用默认值
             cache_ttl: 缓存有效期（秒），默认3600秒（1小时）
             use_api: 是否优先使用官方 API 获取模型，默认True
@@ -63,7 +69,7 @@ class NVIDIAPlugin(BasePlugin):
 
         # 调用父类初始化
         super().__init__(
-            api_key=api_key or os.getenv("NVIDIA_API_KEY"),
+            api_key=api_key,
             base_url=base_url,
             cache_ttl=cache_ttl,
             plugin_config=plugin_config,
@@ -81,7 +87,11 @@ class NVIDIAPlugin(BasePlugin):
 
         # 爬虫配置参数 - 使用统一的 get_plugin_arg 方法
         self.free_model_count = self.get_plugin_arg('free_model_count', 10)
-        self.cache_file = self.get_plugin_arg('cache_file', 'data/nvidia_free_models.json')
+        configured_cache = self.get_plugin_arg('cache_file', '')
+        if not configured_cache or configured_cache == 'data/nvidia_free_models.json':
+            self.cache_file = self.plugin_cache_path('models.json', 'data/nvidia_free_models.json')
+        else:
+            self.cache_file = configured_cache
         self.scraper_timeout = self.get_plugin_arg('scraper_timeout', 60)
         self.headless = self.get_plugin_arg('headless', True)
         self.schedule_cron = self.get_plugin_arg('schedule_cron', '0 2 * * *')
@@ -100,7 +110,12 @@ class NVIDIAPlugin(BasePlugin):
         self.cache_manager = ModelCacheManager(cache_file=self.cache_file)
         
         # 初始化工具调用能力缓存管理器
-        self.capability_cache = CapabilityCacheManager(cache_file="data/tool_capability.json")
+        configured_capability_cache = self.get_plugin_arg('capability_cache_file', '')
+        if not configured_capability_cache or configured_capability_cache == 'data/tool_capability.json':
+            capability_cache_file = self.plugin_cache_path('tool_capability.json', 'data/tool_capability.json')
+        else:
+            capability_cache_file = configured_capability_cache
+        self.capability_cache = CapabilityCacheManager(cache_file=capability_cache_file)
         
         # 初始化工具调用能力测试器
         if self.api_key:

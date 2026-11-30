@@ -12,6 +12,7 @@ import pytest
 
 from openai_proxy.audit.record import AuditAttempt
 from openai_proxy.audit.store import SqliteAuditStore
+from pathlib import Path
 from openai_proxy.cli.main import CliApp
 
 CONFIG = """example-platform:
@@ -27,6 +28,15 @@ CONFIG = """example-platform:
   models:
     - "model-c"
 """
+
+def config_with_audit(tmp_path, db_path: str, extra: str = "") -> str:
+    path = tmp_path / "models-audit.yaml"
+    path.write_text(
+        CONFIG + "\naudit:\n  db_path: " + db_path + "\n" + extra,
+        encoding="utf-8",
+    )
+    return str(path)
+
 
 ROWS = (
     ("r1-1", "2026-01-01T10:00:00.000+00:00", "example-platform|model-a", "success"),
@@ -115,9 +125,13 @@ def audit_db(tmp_path):
 
 
 @pytest.fixture
-def cli_args(config_file, audit_db, monkeypatch):
-    monkeypatch.setenv("AUDIT_DB_PATH", audit_db)
-    monkeypatch.delenv("AUDIT_ENABLED", raising=False)
+def cli_args(config_file, audit_db):
+    path = Path(config_file)
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + "\naudit:\n  enabled: true\n  db_path: " + audit_db + "\n",
+        encoding="utf-8",
+    )
     return ["--config", config_file]
 
 
@@ -289,32 +303,30 @@ class TestAvailability:
     """审计不可用时的友好报错"""
 
     @pytest.mark.unit
-    def test_审计库不存在时不创建空库(self, capsys, config_file, tmp_path, monkeypatch):
-        monkeypatch.setenv("AUDIT_DB_PATH", str(tmp_path / "missing" / "audit.db"))
+    def test_审计库不存在时不创建空库(self, capsys, tmp_path):
+        missing = str(tmp_path / "missing" / "audit.db")
+        config = config_with_audit(tmp_path, missing)
 
-        code, _, err = run_cli(capsys, "--config", config_file, "usage", "summary")
+        code, _, err = run_cli(capsys, "--config", config, "usage", "summary")
 
         assert code == 1
         assert "审计库不存在" in err
         assert not os.path.exists(str(tmp_path / "missing" / "audit.db"))
 
     @pytest.mark.unit
-    def test_审计被关闭时说明原因(self, capsys, config_file, audit_db, monkeypatch):
-        monkeypatch.setenv("AUDIT_DB_PATH", audit_db)
-        monkeypatch.setenv("AUDIT_ENABLED", "false")
+    def test_审计被关闭时说明原因(self, capsys, tmp_path, audit_db):
+        config = config_with_audit(tmp_path, audit_db, "  enabled: false\n")
 
-        code, _, err = run_cli(capsys, "--config", config_file, "usage", "attempts")
+        code, _, err = run_cli(capsys, "--config", config, "usage", "attempts")
 
         assert code == 1
         assert "审计已关闭" in err
 
     @pytest.mark.unit
-    def test_配置文件里的audit段优先于环境变量(self, capsys, tmp_path, audit_db, monkeypatch):
-        config_path = tmp_path / "models.yaml"
-        config_path.write_text(CONFIG + "\naudit:\n  db_path: " + audit_db + "\n  retention_days: 7\n", encoding="utf-8")
-        monkeypatch.setenv("AUDIT_DB_PATH", str(tmp_path / "环境变量里的库.db"))
+    def test_配置文件里的audit段生效(self, capsys, tmp_path, audit_db):
+        config = config_with_audit(tmp_path, audit_db, "  retention_days: 7\n")
 
-        code, out, _ = run_cli(capsys, "--config", str(config_path), "usage", "stats")
+        code, out, _ = run_cli(capsys, "--config", config, "usage", "stats")
 
         assert code == 0
         assert "retention_days: 7" in out
@@ -352,16 +364,16 @@ class TestJson:
         assert json.loads(out)["deleted"] == 3
 
     @pytest.mark.unit
-    def test_审计不可用时json模式也返回失败码(self, capsys, config_file, tmp_path, monkeypatch):
-        monkeypatch.setenv("AUDIT_DB_PATH", str(tmp_path / "missing.db"))
+    def test_审计不可用时json模式也返回失败码(self, capsys, tmp_path):
+        config = config_with_audit(tmp_path, str(tmp_path / "missing.db"))
 
-        code, out, err = run_cli(capsys, "--config", config_file, "usage", "stats", "--json")
+        code, out, err = run_cli(capsys, "--config", config, "usage", "stats", "--json")
 
         assert code == 0  # stats 本身不失败，只是把原因放进结果里
         assert "审计库不存在" in json.loads(out)["store"]["error"]
 
     @pytest.mark.unit
-    def test_维度汇总命令行输出组合(self, capsys, config_file, tmp_path, monkeypatch):
+    def test_维度汇总命令行输出组合(self, capsys, tmp_path):
         path = str(tmp_path / "dimensions.db")
         store = SqliteAuditStore(path)
         store.init_schema()
@@ -383,9 +395,9 @@ class TestJson:
         store.insert_many([attempt.to_row()])
         store.aggregate_usage()
         store.close()
-        monkeypatch.setenv("AUDIT_DB_PATH", path)
+        config = config_with_audit(tmp_path, path)
 
-        code, out, _ = run_cli(capsys, "--config", config_file, "usage", "dimensions",
+        code, out, _ = run_cli(capsys, "--config", config, "usage", "dimensions",
                                "--group-by", "model,size", "--json")
 
         assert code == 0
