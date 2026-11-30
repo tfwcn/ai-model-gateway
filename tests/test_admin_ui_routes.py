@@ -38,7 +38,7 @@ _JS_GLOBALS = {
     "do", "else", "let", "const", "var", "of", "in", "yield", "delete", "void", "instanceof",
     "fetch", "encodeURIComponent", "decodeURIComponent", "parseInt", "parseFloat", "isNaN",
     "getComputedStyle", "setTimeout", "setInterval", "clearTimeout", "alert", "confirm", "prompt",
-    "structuredClone", "require", "super",
+    "requestAnimationFrame", "cancelAnimationFrame", "structuredClone", "require", "super",
 }
 
 
@@ -646,3 +646,63 @@ class TestServiceRestartRoute:
         response = client.post("/admin/restart", headers=_headers(), json={})
 
         assert response.status_code == 400
+
+
+class TestUiBuildRoute:
+    """前端编译接口：只替换静态产物，不重启服务"""
+
+    @pytest.mark.unit
+    def test_编译接口不会被静态挂载拦截(self, tmp_path, monkeypatch):
+        from openai_proxy.core.ui_build import UiBuilder
+
+        client = _client(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            UiBuilder,
+            "build",
+            lambda self: {"ok": True, "files": 3, "duration_ms": 12, "message": "done"},
+        )
+
+        response = client.post("/admin/ui/build", headers=_headers(), json={})
+
+        assert response.status_code == 200
+        assert response.json()["files"] == 3
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("path", ["/admin/ui/build", "/admin/ui/restart"])
+    def test_静态前缀下的写请求仍需管理密钥(self, tmp_path, monkeypatch, path):
+        """/admin/ui 前缀的免鉴权只针对 GET/HEAD，不能被借道调用动作接口"""
+        client = _client(tmp_path, monkeypatch)
+
+        assert client.post(path, json={}).status_code == 401
+
+    @pytest.mark.unit
+    def test_编译进行中返回_409(self, tmp_path, monkeypatch):
+        from openai_proxy.core.ui_build import UiBuildBusy, UiBuilder
+
+        client = _client(tmp_path, monkeypatch)
+
+        def busy(_self):
+            raise UiBuildBusy("前端正在编译中，请稍候再试")
+
+        monkeypatch.setattr(UiBuilder, "build", busy)
+
+        response = client.post("/admin/ui/build", headers=_headers(), json={})
+
+        assert response.status_code == 409
+        assert "编译" in response.json()["error"]["message"]
+
+    @pytest.mark.unit
+    def test_编译失败返回_500(self, tmp_path, monkeypatch):
+        from openai_proxy.core.ui_build import UiBuildError, UiBuilder
+
+        client = _client(tmp_path, monkeypatch)
+
+        def fail(_self):
+            raise UiBuildError("npm 不可用")
+
+        monkeypatch.setattr(UiBuilder, "build", fail)
+
+        response = client.post("/admin/ui/build", headers=_headers(), json={})
+
+        assert response.status_code == 500
+        assert "npm" in response.json()["error"]["message"]

@@ -18,6 +18,7 @@ ALLOWED = {
     "core/plugin_manager.py": "插件参数里的 ${VAR} 占位符",
     "passthrough/config.py": "透传密钥的 ${VAR} 占位符",
     "core/startup_check.py": "把当前环境透传给自检子进程",
+    "core/ui_build.py": "把 NUXT_OUTPUT_DIR 传给前端构建子进程（不做业务配置读取）",
     "core/config_loader.py": "CONFIG_STRICT_STARTUP 启动排障开关",
     "cli/main.py": "MODEL_CONFIG_FILE 配置文件路径（部署入口）",
     "secrets/store.py": "GATEWAY_API_KEY 与密钥库路径（密钥 / 部署入口）",

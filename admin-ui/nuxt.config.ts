@@ -22,6 +22,10 @@ export default defineNuxtConfig({
   },
   css: ['~/assets/css/main.css', '~/assets/legacy.css'],
   nitro: {
+    // 允许管理台「编译前端」把产物先写到临时目录，成功后再合并到线上目录
+    output: {
+      dir: process.env.NUXT_OUTPUT_DIR || '.output',
+    },
     devProxy: {
       '/admin': { target: 'http://127.0.0.1:8000/admin', changeOrigin: true },
       '/v1': { target: 'http://127.0.0.1:8000/v1', changeOrigin: true },

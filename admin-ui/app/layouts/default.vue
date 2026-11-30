@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   api,
@@ -24,6 +24,11 @@ const views = [
 
 const activePath = computed(() => route.path.replace(/^\/admin\/ui/, '') || '/agent')
 
+// 右上角维护菜单：重启服务 / 只编译前端
+const menuOpen = ref(false)
+const menuRef = ref<HTMLElement | null>(null)
+const building = ref(false)
+
 const connectionLabel = computed(() => (
   connected.value
     ? '管理接口已连接，点击更换密钥'
@@ -45,6 +50,7 @@ function leaveGuard(event: BeforeUnloadEvent) {
 }
 
 async function restartService() {
+  menuOpen.value = false
   if (!window.confirm('重启服务会中断正在进行的请求，确定继续？')) return
   const key = api.hasKey() ? api.key : (sessionStorage.getItem('gateway.admin.apiKey') || '')
   try {
@@ -82,12 +88,49 @@ async function restartService() {
   }
 }
 
+/** 只重新编译管理台静态产物，不重启后端进程 */
+async function buildFrontend() {
+  if (building.value) return
+  menuOpen.value = false
+  if (!window.confirm('重新编译管理台前端？不会重启服务，编译完成后页面会自动刷新。')) return
+  const key = api.hasKey() ? api.key : (sessionStorage.getItem('gateway.admin.apiKey') || '')
+  building.value = true
+  try {
+    const response = await fetch('/admin/ui/build', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    })
+    const body = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      throw new Error(body.detail || body.error?.message || `HTTP ${response.status}`)
+    }
+    const seconds = Math.max(0.1, Number(body.duration_ms || 0) / 1000).toFixed(1)
+    notify(`前端编译完成（${body.files} 个文件，${seconds}s），正在刷新…`, 'ok')
+    window.setTimeout(() => window.location.reload(), 1200)
+  } catch (error: any) {
+    alert(`前端编译失败：${error.message || error}`)
+  } finally {
+    building.value = false
+  }
+}
+
+/** 点击菜单外部时收起，避免遮挡顶栏 */
+function onDocumentClick(event: MouseEvent) {
+  if (!menuOpen.value) return
+  if (menuRef.value && !menuRef.value.contains(event.target as Node)) menuOpen.value = false
+}
+
 onMounted(() => {
   bindToast(
     document.getElementById('notice-menu') as HTMLElement,
     document.getElementById('toast-dock') as HTMLElement,
   )
   window.addEventListener('beforeunload', leaveGuard)
+  document.addEventListener('click', onDocumentClick)
 
   // 临时密钥已在模块加载时写入 Api；这里只补一次提示
   if (takeStartupKeyNotice()) {
@@ -102,6 +145,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', leaveGuard)
+  document.removeEventListener('click', onDocumentClick)
 })
 </script>
 
@@ -142,19 +186,34 @@ onBeforeUnmount(() => {
       <span class="conn-dot" />
     </button>
     <div id="notice-menu" class="notice-menu" />
-    <button
-      class="icon-button danger"
-      type="button"
-      title="重启服务"
-      aria-label="重启服务"
-      @click="restartService"
-    >
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
-           stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M12 2v10" />
-        <path d="M18.4 6.6a9 9 0 1 1-12.8 0" />
-      </svg>
-    </button>
+    <div ref="menuRef" class="restart-menu">
+      <button
+        class="icon-button danger"
+        type="button"
+        :title="building ? '正在编译前端…' : '服务维护'"
+        :aria-label="building ? '正在编译前端' : '服务维护'"
+        :disabled="building"
+        aria-haspopup="menu"
+        :aria-expanded="menuOpen"
+        @click.stop="menuOpen = !menuOpen"
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2v10" />
+          <path d="M18.4 6.6a9 9 0 1 1-12.8 0" />
+        </svg>
+      </button>
+      <div v-if="menuOpen" class="restart-popover" role="menu">
+        <button class="restart-item danger" type="button" role="menuitem" @click="restartService">
+          <strong>重启服务</strong>
+          <small>中断进行中的请求，重新加载后端代码</small>
+        </button>
+        <button class="restart-item" type="button" role="menuitem" :disabled="building" @click="buildFrontend">
+          <strong>{{ building ? '正在编译前端…' : '编译前端' }}</strong>
+          <small>只更新管理台静态文件，不重启服务</small>
+        </button>
+      </div>
+    </div>
   </header>
 
   <main id="main">
