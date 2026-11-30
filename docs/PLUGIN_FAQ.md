@@ -1,41 +1,38 @@
 # 插件配置常见问题 (FAQ)
 
-## 通用问题
+所有平台配置都在 `data/plugins/<来源>/<id>/platform.yaml`；`models.yaml` 只保留：
+
+```yaml
+plugins:
+  openrouter:
+    code: builtin.openrouter
+```
+
+> 下文只展示 `platform.yaml` 的相关片段；完整结构见 [插件架构](PLUGIN_ARCHITECTURE.md)。
 
 ### Q1: 如何配置插件获取模型列表?
 
-**A:** 在 `models.yaml` 中为平台添加 `plugin` 配置段:
+**A:** 在 `platform.yaml` 里写 `baseUrl`、`apiKey` 与 `args`：
 
 ```yaml
-openrouter:
-  baseUrl: "https://openrouter.ai/api/v1"
-  apiKey: "${OPENROUTER_API_KEY}"
-  plugin:
-    code: "plugin.openrouter"
-    cache_timeout: 300 # 缓存时间(秒)
-    args:
-      model_list_method: "GET"
-      request_params:
-        max_price: 0 # 只获取免费模型
+name: openrouter
+baseUrl: "https://openrouter.ai/api/v1"
+apiKey: "${OPENROUTER_API_KEY}"
+args:
+  model_list_method: "GET"
+  request_params:
+    max_price: 0
 ```
 
 ### Q2: `cache_timeout` 应该放在哪里?
 
-**A:** `cache_timeout` 必须放在 `plugin` 的顶层,与 `code` 同级,**不能**放在 `args` 中:
+**A:** 放在 `platform.yaml` 顶层，与 `name` 同级；不要塞进 `args`：
 
 ```yaml
-# ✅ 正确
-plugin:
-  code: "plugin.openrouter"
-  cache_timeout: 300  # ← 这里
-  args:
-    ...
-
-# ❌ 错误
-plugin:
-  code: "plugin.openrouter"
-  args:
-    cache_timeout: 300  # ← 不会被读取
+cache_timeout: 300
+args:
+  request_params:
+    max_price: 0
 ```
 
 ### Q3: 如何配置不同的 HTTP 方法?
@@ -80,7 +77,7 @@ args:
 
 ```yaml
 plugin:
-  code: "plugin.openrouter"
+  code: "builtin.openrouter"
   cache_timeout: 300
   args:
     model_list_method: "GET"
@@ -100,24 +97,18 @@ args:
 
 支持的类别包括: `programming`, `storytelling`, `roleplay` 等。
 
-### Q7: 旧的 `category: "free"` 配置还能用吗?
+### Q7: 怎么按类别筛选模型?
 
-**A:** **不能**。新版本已完全废弃旧的语义化参数,必须迁移到新的 `request_params` 结构。
-
-**迁移示例:**
+**A:** 直接在 `request_params` 里写目标接口支持的查询参数。
 
 ```yaml
-# ❌ 旧配置(不再支持)
-plugin:
-  args:
-    category: "free"
-
-# ✅ 新配置
 plugin:
   args:
     request_params:
-      max_price: 0
+      categories: "programming"
 ```
+
+实际参数名以数据源接口文档为准。
 
 ---
 
@@ -132,7 +123,7 @@ nvidia:
   baseUrl: "https://integrate.api.nvidia.com/v1"
   apiKey: "${NVIDIA_API_KEY}"
   plugin:
-    code: "plugin.nvidia"
+    code: "builtin.nvidia"
     cache_timeout: 3600
     args:
       model_list_method: "GET"
@@ -151,8 +142,8 @@ nvidia:
 **调试步骤:**
 
 ```bash
-# 启用 DEBUG 日志
-export LOG_LEVEL=DEBUG
+# 在 models.yaml 启用 DEBUG 日志
+# runtime.logging.level: DEBUG
 
 # 重新启动服务,查看详细的请求和响应信息
 python run.py
@@ -171,7 +162,7 @@ modelscope:
   baseUrl: "https://modelscope.cn/api/v1"
   apiKey: "${MODELSCOPE_API_KEY}"
   plugin:
-    code: "plugin.modelscope"
+    code: "builtin.modelscope"
     cache_timeout: 3600
     args:
       model_list_method: "GET"
@@ -191,7 +182,7 @@ modelscope:
 
 ```yaml
 plugin:
-  code: "plugin.openrouter"
+  code: "builtin.openrouter"
   cache_timeout: 0 # 禁用缓存,每次都从 API 获取
   args: ...
 ```
@@ -204,7 +195,7 @@ plugin:
 # 这两个配置使用不同的缓存
 openrouter_free:
   plugin:
-    code: "plugin.openrouter"
+    code: "builtin.openrouter"
     cache_timeout: 300
     args:
       request_params:
@@ -212,7 +203,7 @@ openrouter_free:
 
 openrouter_paid:
   plugin:
-    code: "plugin.openrouter"
+    code: "builtin.openrouter"
     cache_timeout: 300
     args:
       request_params:
@@ -264,12 +255,12 @@ apiKey: "${OPENROUTER_API_KEY}" # ← 保持原样,不会替换
 
 ### Q16: 插件加载失败,日志显示 "Module not found"?
 
-**A:** 检查 `plugin.code` 配置是否正确:
+**A:** 检查 `builtin.code` 配置是否正确:
 
 ```yaml
 # ✅ 正确的模块路径
 plugin:
-  code: "plugin.openrouter"  # 对应 plugin/openrouter.py
+  code: "builtin.openrouter"
 
 # ❌ 错误的路径
 plugin:
@@ -287,7 +278,7 @@ plugin:
 **调试命令:**
 
 ```bash
-export LOG_LEVEL=DEBUG
+# models.yaml -> runtime.logging.level: DEBUG
 python run.py
 ```
 
@@ -297,173 +288,10 @@ python run.py
 
 ```bash
 # 成功加载插件
-INFO - 插件 plugin.openrouter 成功加载 50 个模型
+INFO - 插件 builtin.openrouter 成功加载 50 个模型
 
 # 配置警告
 WARNING - OpenRouter 配置警告: POST 请求未配置 request_body
 ```
 
 ---
-
-## 迁移指南
-
-### Q19: 从旧版本迁移需要注意什么?
-
-**A:** 主要变更:
-
-1. **`cache_timeout` 位置变更**: 从 `args.cache_timeout` 移至 `plugin.cache_timeout`
-2. **参数结构变更**: 移除语义化参数,使用原生 HTTP 参数
-3. **BREAKING CHANGE**: 旧配置完全不兼容,必须迁移
-
-**完整迁移示例:**
-
-```yaml
-# ❌ 旧配置(2.x 版本)
-plugin:
-  code: "plugin.openrouter"
-  args:
-    category: "free"
-    cache_timeout: 300
-
-# ✅ 新配置(3.x 版本)
-plugin:
-  code: "plugin.openrouter"
-  cache_timeout: 300  # ← 移到顶层
-  args:
-    model_list_method: "GET"
-    request_params:
-      max_price: 0  # ← 直接使用 API 参数
-```
-
-详见 [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md)。
-
----
-
-## NVIDIA 爬虫功能
-
-### Q15: NVIDIA 插件如何获取免费模型列表?
-
-**A:** NVIDIA 插件使用 Playwright 网页爬虫从 build.nvidia.com 自动抓取免费预览模型。爬虫始终启用，无需额外配置：
-
-```yaml
-nvidia:
-  baseUrl: "https://integrate.api.nvidia.com/v1"
-  apiKey: "${NVIDIA_API_KEY}"
-  plugin:
-    code: "plugin.nvidia"
-    cache_timeout: 3600
-    args:
-      free_model_count: 10 # 获取前10个免费模型
-      cache_file: "data/nvidia_free_models.json"
-      enable_scheduled_task: true # 启用定时更新
-      schedule_cron: "0 2 * * *" # 每天凌晨2点
-```
-
-### Q16: 爬虫多久更新一次模型列表?
-
-**A:** 默认策略：
-
-- **服务启动时**：立即执行一次抓取
-- **定时任务**：每天凌晨 2:00 自动更新
-- **手动触发**：重启服务也会触发更新
-
-可以通过 `schedule_cron` 自定义更新时间，例如：
-
-- `"0 3 * * *"` - 每天凌晨3点
-- `"0 */6 * * *"` - 每6小时
-- `"0 0 * * 0"` - 每周日凌晨
-
-### Q17: 如果爬虫失败会怎么办?
-
-**A:** 系统采用三层降级策略：
-
-1. **优先使用缓存**：如果之前成功抓取过，使用缓存数据
-2. **回退到API**：如果缓存不存在，调用API获取所有模型并智能过滤
-3. **返回空列表**：如果都失败，返回空列表并记录错误
-
-错误信息会记录在日志和缓存文件的 `error_log` 字段中。
-
-### Q18: 如何查看爬虫运行状态?
-
-**A:** 有两种方式：
-
-1. **查看日志**：
-
-   ```bash
-   # 查看爬虫相关日志
-   grep -i "scraper\|crawler\|nvidia" logs/app.log
-   ```
-
-2. **健康检查端点**（如果已实现）：
-   ```bash
-   curl http://localhost:8000/health | jq '.plugins.nvidia.scraper'
-   ```
-
-### Q19: 缓存文件在哪里？可以手动编辑吗?
-
-**A:**
-
-- **默认位置**：`data/nvidia_free_models.json`
-- **文件格式**：JSON，人类可读
-- **可以编辑**：是的，但建议通过配置修改参数而非手动编辑
-
-缓存文件结构：
-
-```json
-{
-  "models": [
-    {
-      "model_id": "deepseek-ai/deepseek-v3.2",
-      "model_name": "...",
-      "rank": 1
-    }
-  ],
-  "metadata": {
-    "fetch_time": 1234567890,
-    "total_count": 10
-  },
-  "last_success": "2026-04-18T02:00:00+00:00",
-  "error_log": []
-}
-```
-
-### Q20: 为什么获取的免费模型数量不对?
-
-**A:** 可能的原因：
-
-1. **配置问题**：检查 `free_model_count` 参数（默认10，范围1-100）
-2. **API限制**：NVIDIA API可能临时不可用
-3. **过滤规则**：内置的免费模型识别规则可能需要更新
-4. **缓存过期**：删除缓存文件后重新抓取
-
-调试步骤：
-
-```bash
-# 1. 删除缓存
-rm data/nvidia_free_models.json
-
-# 2. 重启服务
-python run.py
-
-# 3. 查看日志
-grep "NVIDIA" logs/app.log | tail -50
-```
-
-### Q21: 爬虫会影响服务性能吗?
-
-**A:** 不会，因为：
-
-- **异步执行**：爬虫在后台运行，不阻塞主服务
-- **缓存优先**：大部分时间直接从缓存读取，速度极快
-- **超时控制**：默认60秒超时，防止长时间等待
-- **资源管理**：浏览器实例用完即关闭
-
----
-
-## 获取帮助
-
-如果以上 FAQ 无法解决您的问题:
-
-1. **查看日志**: 启用 DEBUG 级别日志获取详细信息
-2. **检查文档**: 阅读 [插件配置指南](./plugin_configuration.md)
-3. **提交 Issue**: 在 GitHub 仓库提交问题,附上配置文件和日志

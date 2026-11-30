@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   ai-model-gateway:
     build: .
@@ -7,7 +5,13 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - ./:/app
+      - ./models.yaml:/app/models.yaml
+      - ./.env:/app/.env:ro
+      - ./data:/app/data
+      - gateway-venv:/app/.venv
+      - gateway-tools:/app/.tools
+      - gateway-ui:/app/admin-ui/.output
+      - playwright-cache:/app/.cache/ms-playwright
     restart: unless-stopped
     networks:
       - proxy-network
@@ -15,3 +19,9 @@ services:
 networks:
   proxy-network:
     driver: bridge
+
+volumes:
+  gateway-venv:
+  gateway-tools:
+  gateway-ui:
+  playwright-cache:

@@ -74,6 +74,7 @@ class PassthroughRoute:
     name: str
     prefix: str
     upstream: str
+    description: str = ""
     api_key: str = ""
     auth_header: str = "Authorization"
     auth_prefix: str = "Bearer "
@@ -117,6 +118,7 @@ class PassthroughRoute:
         """管理接口展示用（不含上游地址与密钥）"""
         return {
             "route": self.name,
+            "description": self.description,
             "prefix": self.prefix,
             "endpoint": self.endpoint,
             "enabled": self.enabled,
@@ -177,6 +179,7 @@ def _parse_route(
         name=name,
         prefix=prefix,
         upstream=upstream,
+        description=str(config.get("description") or "").strip(),
         api_key=_resolve_secret(name, config.get("apiKey"), env_resolver),
         auth_header=str(config.get("auth_header") or "Authorization"),
         auth_prefix=str(config.get("auth_prefix") if config.get("auth_prefix") is not None else "Bearer "),
@@ -239,12 +242,9 @@ def _parse_extra_headers(raw: Any) -> Dict[str, str]:
 
 
 def _resolve_secret(name: str, raw: Any, env_resolver: Callable[[str], str]) -> str:
-    """密钥支持 ${VAR} 占位符，也支持按路由名约定的环境变量"""
+    """密钥只认配置里的 ${VAR} 占位符，不再按路由名猜环境变量"""
     text = str(raw or "").strip()
-    if text:
-        return env_resolver(text)
-    conventional = f"PASSTHROUGH_{re.sub(r'[^A-Za-z0-9]', '_', name).upper()}_API_KEY"
-    return os.getenv(conventional, "")
+    return env_resolver(text) if text else ""
 
 
 def _default_env_resolver(value: str) -> str:

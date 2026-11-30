@@ -152,7 +152,7 @@ failover_count = 同一请求里 attempt_seq > 1 的尝试数
 
 ## 配置项
 
-优先级：**内置默认值 → `AUDIT_*` 环境变量 → `models.yaml` 顶层 `audit:` 段**（YAML 最高）。
+只从 `models.yaml` 顶层 `audit:` 段读取；需要环境变量时在 YAML 写 `${VAR}` 占位符。
 
 ```yaml
 audit:
@@ -167,18 +167,18 @@ audit:
   metrics_label_model: false
 ```
 
-| 字段 | 环境变量 | 默认 | 说明 |
-| --- | --- | --- | --- |
-| `enabled` | `AUDIT_ENABLED` | `true` | 关掉后热路径完全不走审计代码 |
-| `db_path` | `AUDIT_DB_PATH` | `data/audit.db` | 审计库路径；查询工具按同一条规则解析它 |
-| `retention_days` | `AUDIT_RETENTION_DAYS` | `30` | 审计**明细**保留天数，启动时与运行中每小时检查并清理更早的行；全量日用量不受影响 |
-| `queue_size` | `AUDIT_QUEUE_SIZE` | `10000` | 内存队列容量，写库跟不上时丢弃最旧行并计数 |
-| `batch_size` | `AUDIT_BATCH_SIZE` | `200` | 单次写库的最大行数 |
-| `flush_interval` | `AUDIT_FLUSH_INTERVAL` | `2.0` | 后台刷盘间隔（秒） |
-| `record_failed_only` | `AUDIT_RECORD_FAILED_ONLY` | `false` | 只记失败尝试，省磁盘但看不到用量 |
-| `include_request_meta` | `AUDIT_INCLUDE_REQUEST_META` | `false` | 是否记录 `msg_count`（消息条数） |
-| `prometheus_enabled` | `AUDIT_PROMETHEUS` | `true` | 审计落库时同步喂 Prometheus |
-| `metrics_label_model` | `METRICS_LABEL_MODEL` | `false` | ⚠️ 真正生效的是**环境变量**：指标注册时就读环境变量，写在 `models.yaml` 里目前没有运行时效果（只会出现在 `/admin/audit/stats` 的回显里）。爬虫模式下基数很大，默认关 |
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 关掉后热路径完全不走审计代码 |
+| `db_path` | `data/audit.db` | 审计库路径；查询工具按同一条规则解析它 |
+| `retention_days` | `30` | 审计**明细**保留天数，启动时与运行中每小时检查并清理更早的行；全量日用量不受影响 |
+| `queue_size` | `10000` | 内存队列容量，写库跟不上时丢弃最旧行并计数 |
+| `batch_size` | `200` | 单次写库的最大行数 |
+| `flush_interval` | `2.0` | 后台刷盘间隔（秒） |
+| `record_failed_only` | `false` | 只记失败尝试，省磁盘但看不到用量 |
+| `include_request_meta` | `false` | 是否记录 `msg_count`（消息条数） |
+| `prometheus_enabled` | `true` | 审计落库时同步喂 Prometheus |
+| `metrics_label_model` | `false` | 指标注册时读取，改完需要重启。爬虫模式下基数很大，默认关 |
 
 - 这一段的**每一个**字段都只在启动时应用一次：改完 `audit:` 段必须自行重启才生效（管理台会逐字段标注「重启」）。
 - 环境变量的取值都在启动时读，改 `.env` 同样要重启。
@@ -236,7 +236,7 @@ python manage.py usage stats
 
 ### HTTP 接口
 
-全部需要 `Authorization: Bearer <GATEWAY_API_KEY>`，并且统一用 POST（包括查询），字段契约见 [../web/API.md](../web/API.md)。
+全部需要 `Authorization: Bearer <GATEWAY_API_KEY 或启动临时密钥>`，并且统一用 POST（包括查询），字段契约见 [../admin-ui/API.md](../admin-ui/API.md)。
 
 ```bash
 curl -X POST -H "Authorization: Bearer $GATEWAY_API_KEY" \
@@ -274,12 +274,13 @@ curl -X POST -H "Authorization: Bearer $GATEWAY_API_KEY" \
 ```bash
 python manage.py usage stats            # 先看 db_path 指向哪里
 cp data/audit.db /tmp/audit-copy.db
-AUDIT_DB_PATH=/tmp/audit-copy.db python manage.py usage summary --group-by day --since 90d
+# 查副本时用一份临时配置，把 audit.db_path 指向副本
+python manage.py usage summary --config /tmp/models-audit-copy.yaml --group-by day --since 90d
 ```
 
 ## Prometheus 指标
 
-`/metrics` 需要在 `GATEWAY_API_KEY` 保护下拉取（未配置密钥时返回 403）。指标清单见 [MONITORING.md](MONITORING.md)。
+`/metrics` 需要在 `GATEWAY_API_KEY` 或启动临时密钥保护下拉取（两者都不可用时返回 403）。指标清单见 [MONITORING.md](MONITORING.md)。
 
 `proxy_usage_missing_total` 专门统计「上游没回 usage」的调用次数：这类调用的 tokens 统计不完整，只能看 `output_chars`。
 
@@ -297,4 +298,4 @@ AUDIT_DB_PATH=/tmp/audit-copy.db python manage.py usage summary --group-by day -
 - [命令行管理工具](CONFIG_CLI.md)
 - [监控与运维](MONITORING.md)
 - [配置指南](CONFIGURATION_GUIDE.md)
-- [接口契约](../web/API.md)
+- [接口契约](../admin-ui/API.md)

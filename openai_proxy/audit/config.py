@@ -1,32 +1,16 @@
 """
 审计配置 - 控制审计记录与用量统计的行为
 
-配置来源（优先级从低到高）：
+配置来源：
 1. 内置默认值
-2. 环境变量（AUDIT_*）
-3. models.yaml 顶层 audit: 段（最高优先级）
+2. models.yaml 顶层 audit: 段
 
 设计要点：
 - 关闭时（enabled=false）上层全部走空实现，请求热路径零开销
 - 任何非法取值都归一化到安全范围，绝不因为配置写错而影响转发
 """
-import os
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
-
-# 配置字段 → 环境变量名
-_ENV_KEYS: Dict[str, str] = {
-    "enabled": "AUDIT_ENABLED",
-    "db_path": "AUDIT_DB_PATH",
-    "retention_days": "AUDIT_RETENTION_DAYS",
-    "queue_size": "AUDIT_QUEUE_SIZE",
-    "batch_size": "AUDIT_BATCH_SIZE",
-    "flush_interval": "AUDIT_FLUSH_INTERVAL",
-    "record_failed_only": "AUDIT_RECORD_FAILED_ONLY",
-    "include_request_meta": "AUDIT_INCLUDE_REQUEST_META",
-    "prometheus_enabled": "AUDIT_PROMETHEUS",
-    "metrics_label_model": "METRICS_LABEL_MODEL",
-}
 
 _TRUE_WORDS = {"1", "true", "yes", "on"}
 _FALSE_WORDS = {"0", "false", "no", "off"}
@@ -78,24 +62,8 @@ class AuditConfig:
     prometheus_enabled: bool = True           # 是否把审计数据同时喂给 Prometheus
     metrics_label_model: bool = False         # Prometheus 是否带 model 标签（爬虫模式下标签基数大，默认关闭）
 
-    @classmethod
-    def from_env(cls) -> "AuditConfig":
-        """从环境变量构建配置，未设置的字段使用默认值"""
-        return cls(
-            enabled=_to_bool(os.getenv("AUDIT_ENABLED"), True),
-            db_path=os.getenv("AUDIT_DB_PATH") or "data/audit.db",
-            retention_days=_to_int(os.getenv("AUDIT_RETENTION_DAYS"), 30),
-            queue_size=_to_int(os.getenv("AUDIT_QUEUE_SIZE"), 10000),
-            batch_size=_to_int(os.getenv("AUDIT_BATCH_SIZE"), 200),
-            flush_interval=_to_float(os.getenv("AUDIT_FLUSH_INTERVAL"), 2.0),
-            record_failed_only=_to_bool(os.getenv("AUDIT_RECORD_FAILED_ONLY"), False),
-            include_request_meta=_to_bool(os.getenv("AUDIT_INCLUDE_REQUEST_META"), False),
-            prometheus_enabled=_to_bool(os.getenv("AUDIT_PROMETHEUS"), True),
-            metrics_label_model=_to_bool(os.getenv("METRICS_LABEL_MODEL"), False),
-        )
-
     def apply_yaml(self, section: Optional[Dict[str, Any]]) -> "AuditConfig":
-        """应用 models.yaml 顶层 audit: 段（同名字段覆盖环境变量），原地返回自身便于链式调用"""
+        """应用 models.yaml 顶层 audit: 段（占位符由配置加载层统一展开），原地返回自身便于链式调用"""
         if not isinstance(section, dict):
             return self
 

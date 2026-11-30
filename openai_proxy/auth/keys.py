@@ -99,10 +99,10 @@ class ApiKeyRegistry:
     def log_summary(self) -> None:
         """启动日志只写标签与数量，永远不打印密钥"""
         if not self.enabled:
-            logger.info("未配置网关密钥，所有接口保持开放（仅建议内网使用）")
+            logger.info("未配置网关密钥：数据面保持开放，管理接口使用启动临时密钥（管理台启用时）")
             return
         if not self.admin_enabled:
-            logger.warning(f"未配置 {ADMIN_KEY_ENV}，管理接口保持关闭")
+            logger.warning(f"未配置 {ADMIN_KEY_ENV}：管理接口使用启动临时密钥（管理台启用时）")
         if self.user_names:
             logger.info(f"已启用用户级密钥: {len(self.user_names)} 个用户（{', '.join(self.user_names)}）")
 

@@ -49,3 +49,9 @@ tests/
 # Other
 .DS_Store
 Thumbs.db
+# Nuxt
+admin-ui/node_modules
+admin-ui/.nuxt
+admin-ui/.output
+admin-ui/.data
+admin-ui/.cache

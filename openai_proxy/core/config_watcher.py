@@ -9,7 +9,8 @@
 import asyncio
 import hashlib
 import logging
-from typing import Awaitable, Callable, Optional
+import os
+from typing import Any, Awaitable, Callable, List, Optional
 
 from openai_proxy.core.config_manager import ConfigManager, ReloadResult
 
@@ -30,13 +31,19 @@ class ConfigFileWatcher:
         self,
         manager: ConfigManager,
         on_reloaded: Optional[Callable[[ReloadResult], Awaitable[None]]] = None,
+        reload_handler: Optional[Callable[[], Awaitable[Any]]] = None,
         interval: float = 2.0,
         debounce: float = 0.5,
+        extra_dirs: Optional[List[str]] = None,
     ):
         self.manager = manager
         self.on_reloaded = on_reloaded
+        # 优先交给服务层的优雅重载协调器；没有时保持原来的直接重载行为
+        self.reload_handler = reload_handler
         self.interval = max(0.1, float(interval))
         self.debounce = max(0.0, float(debounce))
+        # 透传路由等「一条配置一个文件」的目录：内容变化也触发热重载
+        self.extra_dirs = [path for path in (extra_dirs or []) if path]
         self._task: Optional[asyncio.Task] = None
         # 上一次处理过的文件哈希：无效文件也只处理一次，避免每轮都刷同一条错误
         self._last_seen = ""
@@ -86,8 +93,9 @@ class ConfigFileWatcher:
         if self._file_version() != version:
             return
 
-        # 管理接口刚重载过：文件内容与当前快照一致，不需要重复重载
-        if version == self.manager.current.version:
+        # 管理接口刚重载过：只有监听 models.yaml 时才能用快照版本直接跳过；
+        # 带额外目录时组合哈希与快照版本口径不同，交给下面的 ignored 判断
+        if not self.extra_dirs and version == self.manager.current.version:
             self._last_seen = version
             return
 
@@ -96,8 +104,14 @@ class ConfigFileWatcher:
             self._last_seen = version
             return
 
-        result = await self.manager.reload()
         self._last_seen = version
+        if self.reload_handler is not None:
+            # 只登记，不在这里构建新配置；服务层会等活跃连接结束后再应用
+            await self.reload_handler()
+            logger.warning("检测到配置文件变化，已排队优雅热更新")
+            return
+
+        result = await self.manager.reload()
         if not result.reloaded:
             logger.error(f"配置文件变化后重载失败，继续使用旧配置: {result.message}")
             return
@@ -107,10 +121,25 @@ class ConfigFileWatcher:
             await self.on_reloaded(result)
 
     def _file_version(self) -> str:
-        """文件内容哈希；文件不存在或暂时读不到时返回空串"""
-        path = self.manager.config_file
+        """主配置 + 额外目录的内容哈希；读不到时返回空串"""
+        digest = hashlib.sha256()
         try:
-            with open(path, "rb") as handle:
-                return hashlib.sha256(handle.read()).hexdigest()
+            with open(self.manager.config_file, "rb") as handle:
+                digest.update(handle.read())
         except OSError:
             return ""
+
+        for directory in self.extra_dirs:
+            digest.update(f"|{directory}|".encode("utf-8"))
+            if not os.path.isdir(directory):
+                continue
+            for name in sorted(os.listdir(directory)):
+                if name.startswith(".") or not name.endswith((".yaml", ".yml")):
+                    continue
+                digest.update(name.encode("utf-8"))
+                try:
+                    with open(os.path.join(directory, name), "rb") as handle:
+                        digest.update(handle.read())
+                except OSError:
+                    digest.update(b"<unreadable>")
+        return digest.hexdigest()

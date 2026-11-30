@@ -12,11 +12,11 @@
   后续失败以标准 SSE error 事件下发。
 """
 import asyncio
-import os
 from typing import Any, Awaitable, Optional
+from openai_proxy.runtime_settings import RuntimeSettings
 
 # 快速失败窗口（秒）：0 表示关闭，直接进入 SSE + 心跳模式
-DEFAULT_GRACE_SECONDS = float(os.getenv("FAILOVER_FAST_FAIL_SECONDS", "3"))
+DEFAULT_GRACE_SECONDS = float(RuntimeSettings.from_file("models.yaml").get("stream.fast_fail_seconds"))
 
 
 class GateOutcome:

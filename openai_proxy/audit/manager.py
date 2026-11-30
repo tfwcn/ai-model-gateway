@@ -25,7 +25,7 @@ class AuditManager:
     """审计子系统入口"""
 
     def __init__(self, config: Optional[AuditConfig] = None, metrics: Any = None):
-        self.config = config or AuditConfig.from_env()
+        self.config = config or AuditConfig()
         self.store: AuditStore = NullAuditStore()
         self.collector: Optional[AuditCollector] = None
         self.query_service: UsageQueryService = UsageQueryService(self.store)

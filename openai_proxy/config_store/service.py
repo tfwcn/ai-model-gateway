@@ -16,15 +16,16 @@ from typing import Any, Callable, Dict, List, Optional
 
 from openai_proxy.config_store import schema
 from openai_proxy.config_store.document import ConfigDocument
+from openai_proxy.core.config_version import CURRENT_CONFIG_VERSION
 from openai_proxy.config_store.editor import PatchResult, apply_patch
 from openai_proxy.config_store.line_diff import LineDiff
 from openai_proxy.config_store.writer import ConfigWriter
 
 logger = logging.getLogger(__name__)
 
-# 这些操作无法在进程内生效，必须重启进程
-# audit 段只在启动时应用一次（数据库路径/开关/刷盘参数都可能变化），同样按重启处理
-_RESTART_OPS = ("add_platform", "remove_platform", "set_audit_field")
+# 只有启动时一次性应用的 audit 段无法完全热生效；
+# 新增/删除平台与插件结构现在由 reconcile 处理，不再要求重启。
+_RESTART_OPS = ("set_audit_field",)
 
 
 class ConfigConflict(Exception):
@@ -126,6 +127,13 @@ class ConfigCommandService:
         """
         document = self._require_version(version)
         result = apply_patch(document, ops)
+
+        # 新写出的配置立即带上 3 段结构版本，旧写法顺便规范化
+        if isinstance(result.document.raw, dict):
+            current_version = result.document.raw.get("config_version")
+            if str(current_version).strip() != CURRENT_CONFIG_VERSION:
+                result.document.raw["config_version"] = CURRENT_CONFIG_VERSION
+
         summary = self._summarize(document, result)
 
         if not summary["valid"]:
@@ -138,16 +146,19 @@ class ConfigCommandService:
         summary["version_after"] = written["version_after"]
         summary["reloaded"] = False
 
-        # 插件/爬虫结构变化无法在进程内重建，交给用户自己重启
+        # audit 等启动时配置无法在进程内重建，交给用户自己重启
         if reload and not summary["needs_restart"] and self.reload_callback is not None:
             outcome = self.reload_callback() or {}
             summary["reload"] = outcome
             summary["reloaded"] = bool(outcome.get("reloaded"))
+            summary["pending"] = bool(outcome.get("pending"))
             # 重载器可能发现文件里还有更早提交、但一直没生效的变化（例如 audit 段）
             if outcome.get("needs_restart"):
                 summary["needs_restart"] = True
             if outcome.get("message"):
                 summary["message"] = outcome["message"]
+            elif outcome.get("pending"):
+                summary["message"] = "已排队热更新，等待当前连接结束"
 
         self._record(_ops_names(ops), written["version_after"], success=True)
         self._notify_written(summary)

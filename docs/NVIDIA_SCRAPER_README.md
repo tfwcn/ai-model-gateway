@@ -59,7 +59,7 @@ nvidia:
   baseUrl: "https://integrate.api.nvidia.com/v1"
   apiKey: "${NVIDIA_API_KEY}"
   plugin:
-    code: "plugin.nvidia"
+    code: "builtin.nvidia"
     cache_timeout: 3600 # 缓存过期时间（秒）
     args:
       # 爬虫配置（始终启用网页爬虫模式）
@@ -201,22 +201,6 @@ python test_nvidia_scraper.py
 
 总计: 3/3 测试通过 🎉
 ```
-
-## 🔄 升级说明
-
-### 从旧版本升级
-
-1. **备份配置**：备份现有的 `models.yaml`
-2. **安装依赖**：`pip install -r requirements.txt`
-3. **安装浏览器**：`playwright install chromium`
-4. **更新配置**：在 `models.yaml` 中添加爬虫配置
-5. **重启服务**：`python run.py`
-
-### 兼容性
-
-- ✅ 完全向后兼容
-- ✅ 不影响其他平台配置
-- ✅ 可选启用/禁用定时任务
 
 ## 📝 技术细节
 

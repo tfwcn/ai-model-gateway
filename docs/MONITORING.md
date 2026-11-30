@@ -19,8 +19,8 @@ AI Model Gateway 的监控、日志和运维说明。
 
 项目内置 Prometheus 指标收集，默认在 `/metrics` 端点暴露。
 
-> ⚠️ `/metrics` 与所有 `/admin/*` 一样受 `GATEWAY_API_KEY` 保护：
-> 未配置该密钥时返回 `403 {"error":{"code":"admin_disabled"}}`；配置了却没带密钥返回 `401`。
+> ⚠️ `/metrics` 与所有 `/admin/*` 一样受 `GATEWAY_API_KEY` 或启动临时密钥保护：
+> 两者都不可用时返回 `403 {"error":{"code":"admin_disabled"}}`；可用但没带密钥返回 `401`。
 
 ```bash
 curl -H "Authorization: Bearer $GATEWAY_API_KEY" http://localhost:8000/metrics
@@ -47,10 +47,10 @@ curl -H "Authorization: Bearer $GATEWAY_API_KEY" http://localhost:8000/metrics
 （没有声明时是路由名），因此不会把分辨率等维度塞进 Prometheus 标签。
 
 标签默认不含 `model`：爬虫模式下模型数量很大，`model` 标签会把指标基数撑爆。要按模型看 Prometheus 数据，
-用环境变量 `METRICS_LABEL_MODEL=true` **并在启动前**设好（指标注册时就读它，`models.yaml` 里的
-`audit.metrics_label_model` 目前不改变标签）；打开后前四个计数与三个流式直方图会多出 `model` 标签。
+在 `models.yaml` 的 `audit.metrics_label_model: true` 打开并**重启服务**（指标注册时读取一次）；
+打开后前四个计数与三个流式直方图会多出 `model` 标签。
 
-关掉 Prometheus 打点：`AUDIT_PROMETHEUS=false`（`/metrics` 返回 404）。
+关掉 Prometheus 打点：`audit.prometheus_enabled: false` 并重启（`/metrics` 返回 404）。
 
 ### Grafana 仪表板示例
 
@@ -130,7 +130,7 @@ Prometheus 适合看趋势与告警，**要下钻到「哪一次请求、哪一�
 
 ### 管理接口
 
-都需要 `Authorization: Bearer <GATEWAY_API_KEY>`：
+都需要 `Authorization: Bearer <GATEWAY_API_KEY 或启动临时密钥>`：
 
 ```bash
 # 按模型聚合用量与性能（成功率、P95、首块、tokens/s）
@@ -168,7 +168,7 @@ python manage.py usage stats
 点任意一行审计记录就能展开它所属请求的整条故障转移链。
 
 口径要点：**成功率只统计已收尾的尝试**（`finalized=1`），正在转发的流式请求记为 `stream_open`，不进分母。
-完整说明见 [AUDIT.md](AUDIT.md)，接口字段见 [../web/API.md](../web/API.md)。
+完整说明见 [AUDIT.md](AUDIT.md)，接口字段见 [../admin-ui/API.md](../admin-ui/API.md)。
 
 ---
 
@@ -218,10 +218,14 @@ curl http://localhost:8000/health/detailed
 
 ### 日志级别
 
-通过环境变量配置日志级别：
+日志配置在 `models.yaml` 的 `runtime.logging`：
 
-```env
-LOG_LEVEL=INFO  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+```yaml
+runtime:
+  logging:
+    level: INFO     # DEBUG / INFO / WARNING / ERROR / CRITICAL
+    console: true
+    dir: logs
 ```
 
 ### 日志格式
@@ -406,11 +410,12 @@ python manage.py usage chain <gateway_request_id>
 
 ### 调试模式
 
-启用调试模式获取更详细的日志：
+启用更详细的日志：
 
-```env
-LOG_LEVEL=DEBUG
-DEBUG_MODE=true
+```yaml
+runtime:
+  logging:
+    level: DEBUG
 ```
 
 ⚠️ **注意：** 生产环境不要启用调试模式，会影响性能并泄露敏感信息。

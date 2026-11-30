@@ -2,14 +2,15 @@
 
 from typing import Dict, List, Optional, Any
 from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
-import os
 import time
 import threading
+
+from openai_proxy.models_yaml import load_section
 
 # 是否给请求级指标附加 model 标签。
 # 爬虫模式下每个平台会自动灌入几十个模型，(platform × model × status × error_type)
 # 的时间序列数量会失控；默认只按平台聚合，模型级细节留在 SQLite 审计表。
-_LABEL_MODEL = os.getenv("METRICS_LABEL_MODEL", "false").strip().lower() in {"1", "true", "yes", "on"}
+_LABEL_MODEL = bool(load_section("audit").get("metrics_label_model", False))
 
 # tokens/s 的观测区间：推理模型慢到个位数、小模型快到大几十
 _THROUGHPUT_BUCKETS = [1.0, 5.0, 10.0, 20.0, 40.0, 80.0, 150.0]

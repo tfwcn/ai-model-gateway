@@ -13,13 +13,13 @@ SSE Keep-Alive - 流式响应心跳注入
 """
 import asyncio
 import logging
-import os
 from typing import AsyncIterator, Optional
+from openai_proxy.runtime_settings import RuntimeSettings
 
 logger = logging.getLogger(__name__)
 
 # 空闲多久下发一次心跳（秒）；0 或负数表示关闭心跳
-DEFAULT_INTERVAL = float(os.getenv("SSE_KEEPALIVE_INTERVAL", "1.0"))
+DEFAULT_INTERVAL = float(RuntimeSettings.from_file("models.yaml").get("stream.keepalive_interval"))
 
 
 class HeartbeatCounter:

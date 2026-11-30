@@ -1,7 +1,7 @@
 """/admin/config 接口单元测试 - 鉴权、脱敏、预演、写盘、并发冲突、回滚
 
 约定（与 /admin/usage 一致）：
-- 未配置 GATEWAY_API_KEY 时管理接口一律 403
+- 未配置 GATEWAY_API_KEY 且没有启动临时密钥时管理接口一律 403
 - 配置了密钥但缺少/错误 Bearer 时 401
 - 不进入 lifespan：只验证路由行为，不加载插件、不启动爬虫
 """
@@ -460,17 +460,16 @@ class TestApply:
         assert detail["path"].endswith("blacklist")
 
     @pytest.mark.unit
-    def test_结构性改动标记needs_restart(self, tmp_path):
+    def test_删除平台可以热加载(self, tmp_path):
         client, _, reloaded, _ = _client(tmp_path)
 
         body = client.post("/admin/config/apply", headers=_auth(), json={
             "ops": [{"op": "remove_platform", "platform": "scraper-platform"}],
         }).json()
 
-        assert body["needs_restart"] is True
-        # 服务不会自己重启，也不会假装已经生效
-        assert body["reloaded"] is False
-        assert reloaded == []
+        assert body["needs_restart"] is False
+        assert body["reloaded"] is True
+        assert len(reloaded) == 1
 
     @pytest.mark.unit
     def test_reload为false时跳过热重载(self, tmp_path):

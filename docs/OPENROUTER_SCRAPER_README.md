@@ -23,7 +23,7 @@ openrouter:
   baseUrl: "https://openrouter.ai/api/v1"
   apiKey: "${OPENROUTER_API_KEY}" # 可选，作为备用
   plugin:
-    code: "plugin.openrouter"
+    code: "builtin.openrouter"
     cache_timeout: 3600 # 缓存过期时间（秒）
     args:
       # 爬虫配置

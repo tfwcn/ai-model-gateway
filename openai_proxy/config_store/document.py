@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ruamel.yaml import YAML
 
 from openai_proxy.config_store import schema
+from openai_proxy.core.config_version import normalize_version
 
 # 与现有 models.yaml 的书写风格保持一致：映射缩进 2、列表项再缩进 2
 _MAP_INDENT = 2
@@ -100,6 +101,26 @@ class ConfigDocument:
         section = self.raw.get("passthrough")
         return section if isinstance(section, dict) else {}
 
+    @property
+    def agent(self) -> Dict[str, Any]:
+        if not isinstance(self.raw, dict):
+            return {}
+        section = self.raw.get("agent")
+        return section if isinstance(section, dict) else {}
+
+    @property
+    def runtime(self) -> Dict[str, Any]:
+        if not isinstance(self.raw, dict):
+            return {}
+        section = self.raw.get("runtime")
+        return section if isinstance(section, dict) else {}
+
+    @property
+    def plugins(self) -> Any:
+        if not isinstance(self.raw, dict):
+            return None
+        return self.raw.get("plugins")
+
     def passthrough_route(self, name: str) -> Optional[Any]:
         """按名取透传路由配置，不存在时返回 None"""
         if name in schema.RESERVED_TOP_KEYS:
@@ -142,24 +163,21 @@ class ConfigDocument:
         return errors
 
     def env_status(self) -> List[Dict[str, Any]]:
-        """配置引用的环境变量是否已设置（只报告存在性，不含值）"""
+        """配置引用的 `${VAR}` 是否已设置（只报告存在性，不含值）"""
         items = schema.env_status(self.platforms)
         for name, config in self.passthrough.items():
             if not isinstance(config, dict):
                 continue
-            reference = _passthrough_key_ref(str(name), config.get("apiKey"))
-            for env_name, source in (
-                (reference["env"], "yaml_placeholder" if reference["kind"] == "env_placeholder" else "passthrough_convention"),
-                (reference["convention_env"], "passthrough_convention"),
-            ):
-                if not env_name or any(item["env"] == env_name for item in items):
-                    continue
-                items.append({
-                    "env": env_name,
-                    "platform": f"passthrough.{name}",
-                    "source": source,
-                    "set": bool(os.getenv(env_name)),
-                })
+            reference = _passthrough_key_ref(config.get("apiKey"))
+            env_name = reference["env"]
+            if not env_name or any(item["env"] == env_name for item in items):
+                continue
+            items.append({
+                "env": env_name,
+                "platform": f"passthrough.{name}",
+                "source": "yaml_placeholder",
+                "set": bool(os.getenv(env_name)),
+            })
         return items
 
     def view(self) -> Dict[str, Any]:
@@ -171,6 +189,12 @@ class ConfigDocument:
             "bytes": len(self.text.encode("utf-8")),
             "modified_at": _mtime_iso(self.path),
             "audit": _plain(self.audit),
+            "agent": _plain(self.agent),
+            "runtime": _plain(self.runtime),
+            "plugins": _plain(self.plugins),
+            "config_version": normalize_version(
+                self.raw.get("config_version", "1.0.0")
+            ) if isinstance(self.raw, dict) else "1.0.0",
             "passthrough": [
                 _passthrough_view(str(name), config)
                 for name, config in self.passthrough.items()
@@ -184,6 +208,8 @@ class ConfigDocument:
                 "platform_fields": sorted(field for field in schema.PLATFORM_FIELDS if field not in ("models", "plugin")),
                 "model_fields": sorted(schema.MODEL_FIELDS),
                 "audit_fields": sorted(schema.AUDIT_FIELDS),
+                "agent_fields": sorted(schema.AGENT_FIELDS),
+                "runtime_fields": sorted(schema.RUNTIME_FIELDS),
                 "passthrough_fields": sorted(schema.PASSTHROUGH_FIELDS),
                 "ops": list(_ops_hint()),
             },
@@ -193,35 +219,46 @@ class ConfigDocument:
 
     def _platform_view(self, name: str, config: Any) -> Dict[str, Any]:
         """单个平台的脱敏视图"""
-        if not isinstance(config, dict):
-            return {"name": name, "invalid": True}
+        return platform_view(name, config)
 
-        models = config.get("models") or []
-        plugin = config.get("plugin") if isinstance(config.get("plugin"), dict) else None
-        args = (plugin or {}).get("args") or {}
 
-        return {
-            "name": name,
-            "baseUrl": str(config.get("baseUrl") or ""),
-            "apiKey": _api_key_ref(name, config.get("apiKey")),
-            "enabled": bool(config.get("enabled", True)),
-            "weight": config.get("weight", 1),
-            "timeout": config.get("timeout", 30),
-            "retry_count": config.get("retry_count", 3),
-            "quota_period": config.get("quota_period"),
-            "connect_timeout": config.get("connect_timeout"),
-            "first_chunk_timeout": config.get("first_chunk_timeout"),
-            "stream_probe_timeout": config.get("stream_probe_timeout"),
-            "enable_tool_call_conversion": config.get("enable_tool_call_conversion", True),
-            "blacklist": [str(item) for item in (config.get("blacklist") or [])],
-            "models": [_model_view(name, entry) for entry in models],
-            "plugin": {
-                "code": str((plugin or {}).get("code") or ""),
-                # 爬虫模式的模型由插件灌入，不能当静态条目删除
-                "scraper": "scrape_url" in args,
-                "args": sorted(args.keys()),
-            } if plugin else None,
-        }
+def platform_view(name: str, config: Any) -> Dict[str, Any]:
+    """单个平台的脱敏视图（平台配置文件也复用同一套形状）"""
+    if not isinstance(config, dict):
+        return {"name": name, "invalid": True}
+
+    models = config.get("models") or []
+    plugin = config.get("plugin") if isinstance(config.get("plugin"), dict) else None
+    args = (plugin or {}).get("args") or {}
+
+    return {
+        "name": name,
+        "description": str(config.get("description") or ""),
+        "baseUrl": str(config.get("baseUrl") or ""),
+        "apiKey": _api_key_ref(config.get("apiKey")),
+        "enabled": bool(config.get("enabled", True)),
+        "weight": config.get("weight", 1),
+        "timeout": config.get("timeout", 30),
+        "retry_count": config.get("retry_count", 3),
+        "quota_period": config.get("quota_period"),
+        "connect_timeout": config.get("connect_timeout"),
+        "first_chunk_timeout": config.get("first_chunk_timeout"),
+        "stream_probe_timeout": config.get("stream_probe_timeout"),
+        "enable_tool_call_conversion": config.get("enable_tool_call_conversion", True),
+        "blacklist": [str(item) for item in (config.get("blacklist") or [])],
+        "models": [_model_view(name, entry) for entry in models],
+        "plugin": {
+            "code": str((plugin or {}).get("code") or ""),
+            "version": str((plugin or {}).get("version") or ""),
+            "requires_api_key": bool((plugin or {}).get("requires_api_key", True)),
+            "requires_base_url": bool((plugin or {}).get("requires_base_url", True)),
+            "cache_timeout": (plugin or {}).get("cache_timeout"),
+            # 爬虫模式的模型由插件灌入，不能当静态条目删除
+            "scraper": "scrape_url" in args,
+            # 保留完整 args，前端改 code/version 时不能把已有参数丢掉
+            "args": _plain(args),
+        } if plugin else None,
+    }
 
 
 # ---------- 内部 ----------
@@ -256,19 +293,18 @@ def _model_view(platform_name: str, entry: Any) -> Dict[str, Any]:
     }
 
 
-def _api_key_ref(platform_name: str, value: Any) -> Dict[str, Any]:
-    """密钥引用描述：只说明指向哪个环境变量，绝不返回密钥本身"""
+def _api_key_ref(value: Any) -> Dict[str, Any]:
+    """密钥引用描述：只说明指向哪个环境变量，绝不返回密钥本身
+
+    只认配置里写的 `${VAR}` / `${secret:NAME}`，不再按平台名猜环境变量。
+    """
     text = str(value) if value is not None else ""
     env_name = text[2:-1] if text.startswith("${") and text.endswith("}") else None
-    convention_env = f"{platform_name.upper()}_API_KEY"
 
     return {
         "kind": "env_placeholder" if env_name else ("literal" if text else "missing"),
-        "env": env_name or convention_env,
-        # 加载时 {PLATFORM}_API_KEY 优先于 yaml 里的取值
-        "convention_env": convention_env,
-        "env_set": bool(os.getenv(env_name or convention_env)),
-        "convention_env_set": bool(os.getenv(convention_env)),
+        "env": env_name or "",
+        "env_set": bool(env_name and os.getenv(env_name)),
         "preview": "****" if text and not env_name else "",
     }
 
@@ -279,10 +315,11 @@ def _passthrough_view(name: str, config: Any) -> Dict[str, Any]:
         return {"name": name, "invalid": True}
     return {
         "name": name,
+        "description": str(config.get("description") or ""),
         "enabled": bool(config.get("enabled", True)),
         "prefix": str(config.get("prefix") or f"/proxy/{name}"),
         "upstream": str(config.get("upstream") or ""),
-        "apiKey": _passthrough_key_ref(name, config.get("apiKey")),
+        "apiKey": _passthrough_key_ref(config.get("apiKey")),
         "auth_header": str(config.get("auth_header") or "Authorization"),
         "auth_prefix": str(config.get("auth_prefix") if config.get("auth_prefix") is not None else "Bearer "),
         "timeout": config.get("timeout", 300),
@@ -294,17 +331,14 @@ def _passthrough_view(name: str, config: Any) -> Dict[str, Any]:
     }
 
 
-def _passthrough_key_ref(name: str, value: Any) -> Dict[str, Any]:
-    """透传密钥引用：支持 ${VAR} 与按路由名约定的环境变量"""
+def _passthrough_key_ref(value: Any) -> Dict[str, Any]:
+    """透传密钥引用：只认配置里的 ${VAR} / ${secret:NAME}"""
     text = str(value) if value is not None else ""
     env_name = text[2:-1] if text.startswith("${") and text.endswith("}") else None
-    convention_env = f"PASSTHROUGH_{name.upper().replace('-', '_').replace('.', '_')}_API_KEY"
     return {
         "kind": "env_placeholder" if env_name else ("literal" if text else "missing"),
-        "env": env_name or convention_env,
-        "convention_env": convention_env,
-        "env_set": bool(os.getenv(env_name or convention_env)),
-        "convention_env_set": bool(os.getenv(convention_env)),
+        "env": env_name or "",
+        "env_set": bool(env_name and os.getenv(env_name)),
         "preview": "****" if text and not env_name else "",
     }
 

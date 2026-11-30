@@ -117,7 +117,9 @@ class TestReload:
         assert "audit" in second.message
 
     @pytest.mark.unit
-    async def test_插件结构变化要求重启(self):
+    async def test_插件结构变化可以热加载(self):
+        """插件由 reconcile 重建，不再要求用户重启服务"""
+
         class FakeLoader:
             """按顺序返回两份快照，避免真的去加载插件"""
 
@@ -136,8 +138,9 @@ class TestReload:
 
         result = await manager.reload()
 
-        assert result.needs_restart is True
-        assert "插件" in result.message
+        assert result.reloaded is True
+        assert result.needs_restart is False
+        assert "插件" not in result.message
 
 
 class TestServiceIntegration:
@@ -171,3 +174,19 @@ class TestServiceIntegration:
         assert await service.model_list_cache.get("stale") is None
 
         await service.passthrough.close()
+
+
+@pytest.mark.unit
+async def test_runtime_section_change_requires_restart(tmp_path):
+    """runtime 只在启动时读取一次，热重载不能让它「看起来生效」"""
+    path = tmp_path / "models.yaml"
+    _write(path, _BASE + "\nruntime:\n  server:\n    port: 8000\n")
+    manager = ConfigManager(str(path))
+    await manager.initialize()
+
+    _write(path, _BASE + "\nruntime:\n  server:\n    port: 9000\n")
+    result = await manager.reload()
+
+    assert result.reloaded
+    assert result.needs_restart is True
+    assert "runtime" in result.message

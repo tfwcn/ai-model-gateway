@@ -11,9 +11,12 @@ import asyncio
 import hashlib
 import logging
 from dataclasses import dataclass, replace
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from openai_proxy.core.config_loader import ConfigLoader, ConfigSnapshot
+
+if TYPE_CHECKING:  # 仅类型标注，避免和启动恢复逻辑互相 import
+    from openai_proxy.core.startup_recovery import StartupRecovery
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +49,13 @@ class ConfigManager:
         loader: 可选的加载器（测试时可注入替身）
     """
 
-    def __init__(self, config_file: str = "models.yaml", loader: Optional[ConfigLoader] = None):
+    def __init__(self, config_file: str = "models.yaml", loader: Optional[ConfigLoader] = None,
+                 recovery: Optional["StartupRecovery"] = None):
         self.config_file = config_file
         self.loader = loader or ConfigLoader(config_file)
+        # 启动加载失败时用最近一份备份回退（可选；回退前会先备份坏文件）
+        self.recovery = recovery
+        self.last_recovery: Optional[Dict[str, Any]] = None
         # 初始为空快照：服务启动前读到的就是「还没有配置」
         self._current = ConfigSnapshot()
         self._initialized = False
@@ -85,8 +92,12 @@ class ConfigManager:
     # ---------- 加载与重载 ----------
 
     async def initialize(self) -> ConfigSnapshot:
-        """首次加载：成功后才替换当前快照"""
-        snapshot = await self.loader.load_snapshot()
+        """首次加载：成功后才替换当前快照
+
+        配置读不出来时先备份当前文件，再回退到最近一份可用备份；
+        回退后仍然失败就把原文件放回去，避免悄悄改动用户内容。
+        """
+        snapshot = await self._load_with_recovery(self.loader.load_snapshot)
         self._current = snapshot
         self._initialized = True
         self._ignored_file_version = ""
@@ -99,14 +110,14 @@ class ConfigManager:
 
     async def load_platforms_only(self) -> Dict[str, Any]:
         """只加载平台结构（启动插件调度器前使用，不提交快照）"""
-        return await self.loader.load_platforms_only()
+        return await self._load_with_recovery(self.loader.load_platforms_only)
 
     async def reload(self) -> ReloadResult:
         """
         进程内重载
 
         即使新配置需要重启才能完全生效，也会先提交快照：
-        模型参数与别名立即生效，插件结构/audit 段等由调用方提示用户重启。
+        模型参数、别名与插件结构立即生效，audit 段等由调用方提示用户重启。
         """
         async with self._reload_lock:
             previous = self._current
@@ -160,6 +171,29 @@ class ConfigManager:
 
     # ---------- 内部 ----------
 
+    async def _load_with_recovery(self, load):
+        """执行一次加载；失败时备份坏文件并回退到最近可用备份
+
+        `load` 是 loader 的零参协程方法（load_snapshot / load_platforms_only）。
+        回退后再失败就还原用户原来写的内容，避免自动恢复把现场改掉。
+        """
+        try:
+            return await load()
+        except Exception as exc:  # noqa: BLE001 - 只在有备份可回退时处理
+            if self.recovery is None:
+                raise
+            logger.error(f"配置加载失败，尝试回退到最近备份: {exc}")
+            info = self.recovery.recover()
+            if not info:
+                raise
+            try:
+                result = await load()
+            except Exception:
+                self.recovery.restore_original()
+                raise
+            self.last_recovery = info
+            return result
+
     def _restart_reasons(self, previous: ConfigSnapshot, snapshot: ConfigSnapshot) -> List[str]:
         """比较新旧快照，找出进程内无法完全生效的变化"""
         if not self._initialized:
@@ -167,8 +201,10 @@ class ConfigManager:
             return []
 
         reasons: List[str] = []
-        if snapshot.plugin_signature != previous.plugin_signature:
-            reasons.append("插件结构有变化")
+        # 插件结构现在由 PluginManager + reconcile 热处理，不再要求重启；
+        # audit 与 runtime 都是启动时一次性应用的，改了要用户自行重启。
         if snapshot.audit != previous.audit:
             reasons.append("audit 段有变化")
+        if snapshot.runtime != previous.runtime:
+            reasons.append("runtime 段有变化")
         return reasons

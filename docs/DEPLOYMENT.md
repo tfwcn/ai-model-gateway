@@ -14,6 +14,10 @@ AI Model Gateway 的 Docker 和 Kubernetes 部署说明。
 
 ## Docker 部署
 
+镜像是纯运行环境：Python 依赖、Node、前端构建、Playwright、Redis 都由 `start.sh`
+在首次启动时按需准备。首次启动会比后续慢，之后会复用 `.venv`、`.tools`、`data` 与
+`admin-ui/.output`。
+
 ### 构建镜像
 
 ```bash
@@ -26,8 +30,9 @@ docker build -t ai-model-gateway:latest .
 docker run -d \
   --name ai-model-gateway \
   -p 8000:8000 \
-  -v $(pwd)/models.yaml:/app/models.yaml:ro \
+  -v $(pwd)/models.yaml:/app/models.yaml \
   -v $(pwd)/.env:/app/.env:ro \
+  -v $(pwd)/data:/app/data \
   ai-model-gateway:latest
 ```
 
@@ -38,8 +43,9 @@ docker pull tfwcn/ai-model-gateway:latest
 docker run -d \
   --name ai-model-gateway \
   -p 8000:8000 \
-  -v $(pwd)/models.yaml:/app/models.yaml:ro \
+  -v $(pwd)/models.yaml:/app/models.yaml \
   -v $(pwd)/.env:/app/.env:ro \
+  -v $(pwd)/data:/app/data \
   tfwcn/ai-model-gateway:latest
 ```
 
@@ -50,8 +56,6 @@ docker run -d \
 ### docker-compose.yml
 
 ```yaml
-version: "3.8"
-
 services:
   ai-model-gateway:
     build: .
@@ -59,21 +63,19 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - ./models.yaml:/app/models.yaml:ro
-      - ./models.example.yaml:/app/models.example.yaml:ro
+      - ./models.yaml:/app/models.yaml
       - ./.env:/app/.env:ro
+      - ./data:/app/data
+      - gateway-venv:/app/.venv
+      - gateway-tools:/app/.tools
+      - gateway-ui:/app/admin-ui/.output
       - playwright-cache:/app/.cache/ms-playwright
     restart: unless-stopped
-    networks:
-      - proxy-network
-    environment:
-      - LOG_LEVEL=INFO
-
-networks:
-  proxy-network:
-    driver: bridge
 
 volumes:
+  gateway-venv:
+  gateway-tools:
+  gateway-ui:
   playwright-cache:
 ```
 
@@ -192,8 +194,7 @@ NVIDIA_API_KEY=your-nvidia-api-key
 ### 可选的环境变量
 
 ```env
-# 日志级别
-LOG_LEVEL=INFO  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+# 日志级别在 models.yaml 的 runtime.logging.level 配置
 
 # Redis 配置（用于缓存和会话管理）
 REDIS_URL=redis://localhost:6379

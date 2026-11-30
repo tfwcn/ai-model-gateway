@@ -65,7 +65,7 @@ class Console:
         if result.get("backup"):
             self.line(f"已写盘，旧内容备份在: {result['backup']}")
         if result.get("needs_restart"):
-            self.line("这些改动涉及插件/爬虫结构，需要你自行重启服务才会生效。")
+            self.line("这些改动需要你自行重启服务才会生效（当前主要是 audit 段）。")
         elif result.get("reloaded"):
             self.line("已在进程内重载模型配置，无需重启。")
 

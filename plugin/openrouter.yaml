@@ -1,0 +1,11 @@
+id: openrouter
+name: 内置模型发现插件 C
+version: "1.0.0"
+plugin_api: 1
+kind: scrape
+entry: plugin.py
+class: OpenRouterPlugin
+requires_api_key: true
+requires_base_url: true
+description: 通过平台接口与网页抓取发现可用模型
+preview_note: 首次预览可能为空，激活后由调度器填充模型列表

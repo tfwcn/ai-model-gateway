@@ -236,7 +236,7 @@ class TestNeedsRestart:
     """哪些改动必须用户自己重启"""
 
     @pytest.mark.unit
-    def test_新增平台不尝试进程内重载(self, service, config_file):
+    def test_新增平台可以热加载(self, service, config_file):
         service, _, calls = service
         summary = service.write([{
             "op": "add_platform",
@@ -244,19 +244,20 @@ class TestNeedsRestart:
             "config": {"baseUrl": "https://api.new.example.com/v1", "apiKey": "${NEW_PLATFORM_API_KEY}", "models": ["model-x"]},
         }])
 
-        assert summary["needs_restart"] is True
-        assert summary["reloaded"] is False
-        assert calls == []
+        assert summary["needs_restart"] is False
+        assert summary["reloaded"] is True
+        assert len(calls) == 1
         names = {item["name"] for item in service.view()["platforms"]}
         assert "new-platform" in names
 
     @pytest.mark.unit
-    def test_删除平台同样需要重启(self, service):
+    def test_删除平台可以热加载(self, service):
         service, _, calls = service
         summary = service.write([{"op": "remove_platform", "platform": "scraper-platform"}])
 
-        assert summary["needs_restart"] is True
-        assert calls == []
+        assert summary["needs_restart"] is False
+        assert summary["reloaded"] is True
+        assert len(calls) == 1
 
     @pytest.mark.unit
     def test_audit段改动同样需要重启(self, service, config_file):

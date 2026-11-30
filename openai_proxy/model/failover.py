@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-import os
 import time
 import uuid
 from typing import Dict, List, Any, Optional, Tuple
@@ -11,6 +10,7 @@ import aiohttp
 from openai_proxy.core.error_envelope import AttemptFailure, ErrorEnvelope, GatewayFailoverError
 
 from openai_proxy.models import ModelConfig
+from openai_proxy.runtime_settings import RuntimeSettings
 from openai_proxy.model.state import ModelStateManager
 from openai_proxy.model.error_classifier import ErrorClassifier, ClassifiedError
 from openai_proxy.model.stream_budget import StreamBudget, StreamProbeResult, FirstChunkTimeout
@@ -31,18 +31,31 @@ READ_FIRST_CHUNK_TIMEOUT = 5.0
 class ModelFailoverManager:
     """模型故障转移管理器 - 负责模型选择、调用和故障转移"""
 
-    def __init__(self, models: Dict[str, List[ModelConfig]], all_aliases: Optional[Dict[str, List[str]]] = None):
+    def __init__(
+        self,
+        models: Dict[str, List[ModelConfig]],
+        all_aliases: Optional[Dict[str, List[str]]] = None,
+        stream_probe_timeout: Optional[float] = None,
+        first_chunk_timeout: Optional[float] = None,
+        connect_timeout: Optional[float] = None,
+    ):
         self.models = models
         self.all_aliases = all_aliases or {}
         self.session: Optional[aiohttp.ClientSession] = None
         self.model_state_manager = ModelStateManager()
+        settings = RuntimeSettings.from_file("models.yaml")
         # 流式内容探测超时（秒）：超过该时间仍无内容则触发故障转移
-        self.stream_probe_timeout = float(os.getenv("STREAM_PROBE_TIMEOUT", "10"))
-        # 首块预算（秒）：从发起请求到「响应头 + 首个有效内容」的最长等待，
-        # 超出即放弃当前模型交由上层故障转移（覆盖连接建立、上游排队与响应头等待）
-        self.first_chunk_timeout = float(os.getenv("STREAM_FIRST_CHUNK_TIMEOUT", "20"))
-        # 连接建立超时（秒）：只覆盖 DNS + TCP + TLS，避免连接卡死吃掉整个 timeout
-        self.connect_timeout = float(os.getenv("STREAM_CONNECT_TIMEOUT", "5"))
+        self.stream_probe_timeout = float(
+            settings.get("stream.probe_timeout") if stream_probe_timeout is None else stream_probe_timeout
+        )
+        # 首块预算（秒）：从发起请求到「响应头 + 首个有效内容」的最长等待
+        self.first_chunk_timeout = float(
+            settings.get("stream.first_chunk_timeout") if first_chunk_timeout is None else first_chunk_timeout
+        )
+        # 连接建立超时（秒）：只覆盖 DNS + TCP + TLS
+        self.connect_timeout = float(
+            settings.get("stream.connect_timeout") if connect_timeout is None else connect_timeout
+        )
 
     def replace_models(
         self,

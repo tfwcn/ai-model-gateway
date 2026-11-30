@@ -198,7 +198,7 @@ example-platform|model-a  2   2   50.0%   0   130   1,000  1,000  42.50     400
 
 成功率只统计已收尾的尝试（`finalized=1`），未收尾的流式尝试不进分母，详见 [AUDIT.md](AUDIT.md)。
 
-审计库路径按运行时同样的规则解析：默认值 → `AUDIT_*` 环境变量 → `models.yaml` 的 `audit:` 段（YAML 优先）。
+审计库路径从 `models.yaml` 的 `audit:` 段读取；需要环境变量时在 YAML 写 `${AUDIT_DB_PATH:-data/audit.db}` 这类占位符。
 审计关闭或库还不存在时会明确告诉你原因，而不是创建一个空库。
 
 ## 与正在运行的网关是什么关系
@@ -215,8 +215,8 @@ curl -X POST -H "Authorization: Bearer $GATEWAY_API_KEY" \
   http://localhost:8000/admin/config/reload
 ```
 
-- 平台级/模型级参数、别名、`passthrough:` 段：进程内重载即可生效；
-- `audit:` 段、新增/删除平台、改 `plugin` 结构：命令会标记「需要你自行重启服务」，进程内重载做不到。
+- 平台级/模型级参数、别名、`passthrough:` 段、新增/删除平台、插件结构与插件注册：进程内重载即可生效；
+- `audit:` 段：命令会标记「需要你自行重启服务」，进程内重载做不到。
 
 服务本身永远不会自行重启。监听默认开启；不需要时用 `CONFIG_WATCH_ENABLED=false` 关闭。
 
@@ -241,5 +241,5 @@ python manage.py usage models --sort errors --json > /tmp/ranking.json
 
 - [审计与用量统计](AUDIT.md)
 - [管理台前端](ADMIN_UI.md)
-- [接口契约](../web/API.md)
+- [接口契约](../admin-ui/API.md)
 - [配置指南](CONFIGURATION_GUIDE.md)

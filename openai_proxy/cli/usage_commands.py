@@ -1,7 +1,7 @@
 """
 用量与审计命令 - 直接读审计库，不依赖网关进程
 
-审计配置来源与运行时一致：默认值 -> AUDIT_* 环境变量 -> models.yaml 顶层 audit: 段。
+审计配置只来自 models.yaml 顶层 audit: 段；需要环境变量时在 YAML 写 ${VAR} 占位符。
 """
 import logging
 import os
@@ -13,6 +13,7 @@ from openai_proxy.audit.store import SqliteAuditStore
 from openai_proxy.cli.codes import EXIT_ERROR, EXIT_OK
 from openai_proxy.cli.output import Console
 from openai_proxy.config_store.document import ConfigDocument
+from openai_proxy.env_expand import expand_env
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ class AuditAccess:
 
     def __init__(self, config_file: str):
         self.config_file = config_file
-        self.audit_config = AuditConfig.from_env()
+        self.audit_config = AuditConfig()
         self.audit_config.apply_yaml(self._yaml_section())
         self._store: Optional[SqliteAuditStore] = None
 
@@ -34,7 +35,7 @@ class AuditAccess:
         """返回查询服务；审计库文件不存在时直接报错，避免误建空库"""
         if self._store is None:
             if not self.audit_config.enabled:
-                raise AuditUnavailable("审计已关闭（AUDIT_ENABLED=false 或 audit.enabled=false）")
+                raise AuditUnavailable("审计已关闭（audit.enabled=false）")
             if not os.path.exists(self.audit_config.db_path):
                 raise AuditUnavailable(f"审计库不存在: {self.audit_config.db_path}（网关还没产生审计记录？）")
             self._store = SqliteAuditStore(self.audit_config.db_path)
@@ -61,8 +62,8 @@ class AuditAccess:
         if not os.path.exists(self.config_file):
             return {}
         try:
-            return ConfigDocument.load(self.config_file).audit or {}
-        except Exception as exc:  # noqa: BLE001 - 配置文件读不动时退回环境变量
+            return expand_env(ConfigDocument.load(self.config_file).audit or {})
+        except Exception as exc:  # noqa: BLE001 - 配置文件读不动时使用默认值
             logger.debug(f"读取 audit: 段失败: {exc}")
             return {}
 

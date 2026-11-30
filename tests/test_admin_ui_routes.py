@@ -2,7 +2,7 @@
 
 前端只是 /admin/* 接口的另一个客户端：
 - 静态壳（HTML/JS/CSS）不含敏感数据，允许无密钥加载
-- 数据接口仍然一律要求 GATEWAY_API_KEY
+- 数据接口要求 GATEWAY_API_KEY 或启动临时密钥
 - 不进入 lifespan：只验证挂载、路由与字段契约
 """
 
@@ -21,7 +21,11 @@ from openai_proxy.audit.store import SqliteAuditStore
 from openai_proxy.service import OpenAIProxyService
 
 _KEY = "test-gateway-key"
-_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_ADMIN_UI = os.path.join(_ROOT, "admin-ui")
+_WEB = os.path.join(_ADMIN_UI, "app", "legacy")
+_CSS = os.path.join(_ADMIN_UI, "app", "assets", "legacy.css")
+_API = os.path.join(_ADMIN_UI, "API.md")
 
 _CONFIG = (
     'example-platform:\n  baseUrl: "https://api.example.com/v1"\n'
@@ -114,6 +118,18 @@ def _client(tmp_path, monkeypatch, **env) -> TestClient:
     config_path.write_text(_CONFIG, encoding="utf-8")
 
     monkeypatch.setenv("CONFIG_BACKUP_DIR", str(tmp_path / "backups"))
+    # 测试不依赖本地是否构建过 Nuxt：构造一个最小静态产物
+    ui_dir = tmp_path / "ui"
+    (ui_dir / "_nuxt").mkdir(parents=True)
+    (ui_dir / "index.html").write_text(
+        '<!doctype html><html><head><title>AI Model Gateway 管理台</title>'
+        '<link rel="stylesheet" href="/admin/ui/_nuxt/entry.css"></head>'
+        '<body><div id="view"></div><script type="module" src="/admin/ui/_nuxt/entry.js"></script></body></html>',
+        encoding="utf-8",
+    )
+    (ui_dir / "_nuxt" / "entry.js").write_text("console.log('admin')", encoding="utf-8")
+    (ui_dir / "_nuxt" / "entry.css").write_text("body{}", encoding="utf-8")
+    monkeypatch.setenv("ADMIN_UI_DIR", str(ui_dir))
     for name, value in env.items():
         monkeypatch.setenv(name, value)
 
@@ -155,8 +171,7 @@ class TestShell:
     def test_脚本与样式可以加载(self, tmp_path, monkeypatch):
         client = _client(tmp_path, monkeypatch)
 
-        for path in ("/admin/ui/style.css", "/admin/ui/js/app.js", "/admin/ui/js/api.js",
-                     "/admin/ui/js/ui.js", "/admin/ui/js/charts.js"):
+        for path in ("/admin/ui/_nuxt/entry.css", "/admin/ui/_nuxt/entry.js"):
             response = client.get(path)
             assert response.status_code == 200, path
 
@@ -165,7 +180,7 @@ class TestShell:
         """前端没有构建步骤：浏览器缓存住旧脚本就会混用新旧代码"""
         client = _client(tmp_path, monkeypatch)
 
-        for path in ("/admin/ui/", "/admin/ui/js/app.js", "/admin/ui/style.css"):
+        for path in ("/admin/ui/", "/admin/ui/_nuxt/entry.js", "/admin/ui/_nuxt/entry.css"):
             response = client.get(path)
             assert response.headers.get("cache-control") == "no-cache", path
             # 回源时未变化的文件走 304，不会反复全量下载
@@ -194,7 +209,7 @@ class TestShell:
 
 
 class TestContract:
-    """前端依赖的字段契约（改动接口时必须同步 web/API.md）"""
+    """前端依赖的字段契约（改动接口时必须同步 admin-ui/API.md）"""
 
     @pytest.mark.unit
     def test_用量接口返回前端使用的字段(self, tmp_path, monkeypatch):
@@ -290,10 +305,10 @@ class TestContract:
 
     @pytest.mark.unit
     def test_前端字段清单与文档一致(self):
-        """web/API.md 是前后端的契约文件，接口新增了字段就必须同步文档"""
-        path = os.path.join(_WEB, "API.md")
+        """admin-ui/API.md 是前后端的契约文件，接口新增了字段就必须同步文档"""
+        path = _API
         if not os.path.exists(path):
-            pytest.fail("前端契约文档缺失: web/API.md")
+            pytest.fail("前端契约文档缺失: admin-ui/API.md")
 
         doc = open(path, "r", encoding="utf-8").read()
         for endpoint in ("/admin/usage/summary", "/admin/usage/timeseries", "/admin/usage/models",
@@ -312,7 +327,7 @@ class TestSourceHygiene:
     def _js_sources() -> Dict[str, str]:
         js_dir = os.path.join(_WEB, "js")
         if not os.path.isdir(js_dir):
-            pytest.fail("前端脚本目录缺失: web/js")
+            pytest.fail("前端脚本目录缺失: admin-ui/app/legacy/js")
         return {name: open(os.path.join(js_dir, name), encoding="utf-8").read()
                 for name in sorted(os.listdir(js_dir)) if name.endswith(".js")}
 
@@ -356,8 +371,13 @@ class TestSourceHygiene:
         from openai_proxy.config_store.editor import OPS
 
         text = open(os.path.join(_WEB, "js", "config_fields.js"), encoding="utf-8").read()
-        missing = [op for op in OPS if f'"{op}"' not in text]
+        # 插件平台改为目录自动发现：新增平台与插件注册不再在页面维护
+        unsupported = {"add_platform", "set_plugin_registration", "remove_plugin_registration"}
+        missing = [op for op in OPS if op not in unsupported and f'"{op}"' not in text]
         assert not missing, f"界面没有提供这些补丁操作: {', '.join(missing)}"
+        view = open(os.path.join(_WEB, "js", "view_config.js"), encoding="utf-8").read()
+        assert "保存平台" in view, "插件平台没有提供保存入口"
+        assert "add_platform" not in view, "插件平台不应退回页面注册"
 
     @pytest.mark.unit
     def test_别名与新增入口都在界面上(self):
@@ -443,11 +463,22 @@ class TestSourceHygiene:
         assert "storageProblem" in app, "残留的非法密钥没有在页面上告知用户"
 
     @pytest.mark.unit
+    def test_前端会读取启动临时密钥(self):
+        """启动横幅把密钥放在 # 片段：前端要自动填入并及时清掉地址栏"""
+        path = os.path.join(_ADMIN_UI, "app", "composables", "useAdmin.ts")
+        source = open(path, encoding="utf-8").read()
+
+        assert "gw_key" in source
+        assert "history.replaceState" in source
+        assert "api.setKey(startupBootstrapKey)" in source
+        assert "takeStartupKeyNotice" in source
+
+    @pytest.mark.unit
     def test_配置页把字段字典与字段说明渲染出来(self):
         """「页面即文档」的前提：说明一律来自后端字典，界面不自己编文案"""
         fields = open(os.path.join(_WEB, "js", "config_fields.js"), encoding="utf-8").read()
         view = open(os.path.join(_WEB, "js", "view_config.js"), encoding="utf-8").read()
-        css = open(os.path.join(_WEB, "style.css"), encoding="utf-8").read()
+        css = open(_CSS, encoding="utf-8").read()
 
         assert "export function fieldDictionary" in fields, "config_fields.js 里没有字段字典区块"
         assert "fieldDictionary(" in view, "配置视图没有渲染字段字典"
@@ -473,9 +504,9 @@ class TestSourceHygiene:
         sources = self._js_sources()
         fields, view = sources["config_fields.js"], sources["view_config.js"]
         controls = sources.get("option_controls.js")
-        css = open(os.path.join(_WEB, "style.css"), encoding="utf-8").read()
+        css = open(_CSS, encoding="utf-8").read()
 
-        assert controls, "缺少 web/js/option_controls.js：取值控件没有统一的地方"
+        assert controls, "缺少 admin-ui/app/legacy/js/option_controls.js：取值控件没有统一的地方"
         assert "export function valueControl" in controls, "没有按字段类型挑控件的入口"
         assert "export function optionPicker" in controls, "没有「已选用标签、新增从下拉挑」的控件"
         assert 'type: "number"' in controls, "数值字段没有用带边界的 number 输入框"
@@ -493,9 +524,9 @@ class TestSourceHygiene:
         # 页面上没有任何「手填补充」入口：连插件灌进来的模型也有可勾的候选
         assert "补充手填" not in fields and "extra.hidden" not in fields, "别名行还留着手填入口"
         assert "splitList" not in fields and "splitList" not in controls, "列表型字段还留着逗号手填入口"
-        # 新增平台的模型条目：一次填一个（标签可删），不再让人写 `model-a, model-b` 这种容易写错的列表
-        assert "chipsInput(" in fields, "新增平台的模型条目没有用逐项加入的控件"
-        assert "model-a, model-b" not in fields, "新增平台还在让人一行写一串模型名"
+        # 平台配置从插件目录自动发现：页面只编辑已有平台，不再维护新增平台与插件注册
+        assert "插件平台从 data/plugins" in view, "页面没有说明插件平台是自动发现的"
+        assert "model-a, model-b" not in fields, "平台编辑还在让人一行写一串模型名"
         assert '"加一项"' in controls, "逐项加入的列表控件没有加入口"
         # 别名指向本来就枚举得出来：必须从「all / 平台 / 平台|模型」里挑
         assert "selectorOptions(" in fields, "别名指向没有可枚举的候选"
@@ -515,8 +546,8 @@ class TestSourceHygiene:
         """爬虫平台的模型是插件灌进来的，动辄上百个：下拉要能筛选并封顶，不能退回成输入框"""
         sources = self._js_sources()
         fields, view, controls = sources["config_fields.js"], sources["view_config.js"], sources["option_controls.js"]
-        css = open(os.path.join(_WEB, "style.css"), encoding="utf-8").read()
-        api = open(os.path.join(_WEB, "API.md"), encoding="utf-8").read()
+        css = open(_CSS, encoding="utf-8").read()
+        api = open(_API, encoding="utf-8").read()
 
         # 候选超过阈值才给筛选框；已经选中的取值不会被筛选框筛掉
         assert "FILTER_AT" in controls and "MAX_OPTIONS" in controls, "候选没有数量阈值与下拉上限，下拉会长到看不见头"
@@ -532,17 +563,17 @@ class TestSourceHygiene:
         assert "runtimeNamesOf(" in fields and "runtimeSelectors(" in fields, "运行时模型没有进到候选里"
         assert "插件灌进来的模型：" in fields, "别名指向的下拉里没有运行时模型这一类候选"
         assert "LIST_NOTE" in fields and "只能勾这里给出的模型" in fields, "通配模式挑不出来这件事没有写在界面上"
-        assert "/admin/config/models" in api, "web/API.md 没有写明运行时模型清单这个契约"
+        assert "/admin/config/models" in api, "admin-ui/API.md 没有写明运行时模型清单这个契约"
 
     @pytest.mark.unit
     def test_差异实时显示并按新增修改删除着色(self):
         """改动一进清单就自动预演：差异按新增绿 / 修改黄 / 删除红显示，每一行还要纵向对齐"""
         sources = self._js_sources()
         view, diff = sources["view_config.js"], sources.get("diff_view.js")
-        css = open(os.path.join(_WEB, "style.css"), encoding="utf-8").read()
-        api = open(os.path.join(_WEB, "API.md"), encoding="utf-8").read()
+        css = open(_CSS, encoding="utf-8").read()
+        api = open(_API, encoding="utf-8").read()
 
-        assert diff, "缺少 web/js/diff_view.js：差异的排版没有统一的地方"
+        assert diff, "缺少 admin-ui/app/legacy/js/diff_view.js：差异的排版没有统一的地方"
 
         # 实时：清单一变就排一次预演（只读、不写盘），不靠人点按钮
         assert "scheduleLivePlan()" in view and "LIVE_PLAN_DELAY_MS" in view, "改动之后没有自动预演"
@@ -571,13 +602,13 @@ class TestSourceHygiene:
         # 旧的整段 pre 差异（只按 +/- 上色、行不对齐、要人手动预演才看得到）已经换掉
         assert "diffBlock" not in sources["ui.js"], "ui.js 还留着旧的 diffBlock"
         assert "diff-line-add" not in css, "旧的 diff 行样式还留着"
-        assert "diff_rows" in api, "web/API.md 没有写明 diff_rows 这个契约"
+        assert "diff_rows" in api, "admin-ui/API.md 没有写明 diff_rows 这个契约"
 
     @pytest.mark.unit
     def test_窄屏表格只在自己的区域里横向平移(self):
         """列多的表在窄屏不能把整页撑出横向滚动条：表格套 .table-scroll，并且给一句平移提示"""
         sources = self._js_sources()
-        css = open(os.path.join(_WEB, "style.css"), encoding="utf-8").read()
+        css = open(_CSS, encoding="utf-8").read()
 
         # 所有表格都由 table() 套上滚动容器（配置页自建的表也一样）
         assert "table-scroll" in sources["ui.js"], "table() 没有给表格套可横向平移的容器"
@@ -594,3 +625,24 @@ class TestSourceHygiene:
 
         chip = re.search(r"\.chip \{[^}]*\}", css)
         assert chip and "white-space: nowrap" in chip.group(0), "状态标签会在窄屏被竖着拆成一个字一行"
+
+
+class TestServiceRestartRoute:
+    """重启接口只做确认与调度，测试不真正重启"""
+
+    @pytest.mark.unit
+    def test_重启状态接口(self, tmp_path, monkeypatch):
+        client = _client(tmp_path, monkeypatch)
+
+        response = client.get("/admin/restart/status", headers=_headers())
+
+        assert response.status_code == 200
+        assert "mode" in response.json()
+
+    @pytest.mark.unit
+    def test_没有确认时拒绝重启(self, tmp_path, monkeypatch):
+        client = _client(tmp_path, monkeypatch)
+
+        response = client.post("/admin/restart", headers=_headers(), json={})
+
+        assert response.status_code == 400
