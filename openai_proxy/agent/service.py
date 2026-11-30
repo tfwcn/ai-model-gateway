@@ -22,6 +22,7 @@ from openai_proxy.core.api_errors import ApiError
 from openai_proxy.core.config_manager import ConfigManager
 from openai_proxy.runtime_settings import RuntimeSettings
 from openai_proxy.secrets.store import SecretStore
+from openai_proxy.sources.platform_files import PLATFORM_FILE_OPS
 from openai_proxy.sources.service import SourceService
 
 logger = logging.getLogger(__name__)
@@ -190,6 +191,89 @@ class AgentService:
             summary["reload"] = await self.reload_callback()
         return summary
 
+    async def _apply_platform_file_ops(self, action, payload: Dict[str, Any]):
+        """平台级补丁写平台文件，不再兼容 models.yaml 里的旧平台块
+
+        启动迁移会把旧平台拆到 data/plugins/config/<name>/platform.yaml；
+        只有「新增平台」在文件还不存在时才走 models.yaml 的插件注册。
+        """
+        platform = str(payload.get("platform") or "").strip()
+        ops = payload.get("ops") or []
+        if not platform or not ops:
+            return None
+
+        source_service = self.source_service_provider()
+        try:
+            detail = await asyncio.to_thread(source_service.platform_file, platform)
+        except FileNotFoundError:
+            # 新增平台还没有 platform.yaml，走 models.yaml 的插件注册；
+            # 已存在平台缺文件说明状态异常，不再回退旧格式。
+            if action.kind == "activate_source" and platform not in self.config_manager.current.platform_configs:
+                return None
+            raise ApiError(404, "platform_not_found", f"平台配置不存在: {platform}") from None
+
+        file_ops = [
+            op for op in ops
+            if str(op.get("op") or "") in PLATFORM_FILE_OPS
+            and str(op.get("platform") or platform) == platform
+        ]
+        if not file_ops:
+            raise ApiError(400, "bad_request", f"平台 {platform} 没有可应用到 platform.yaml 的操作")
+
+        note = f"Agent 确认动作: {action.kind}"
+        try:
+            summary = await asyncio.to_thread(
+                source_service.apply_platform_file,
+                platform,
+                file_ops,
+                detail.get("version"),
+                note,
+            )
+            if summary.get("valid") is False:
+                raise ConfigInvalid(summary.get("errors", []))
+
+            # 同一动作里可能还带别名修改，那部分仍然写 models.yaml
+            other_ops = [op for op in ops if op not in file_ops]
+            if other_ops:
+                service = self.config_service_provider()
+                summary["other"] = await asyncio.to_thread(
+                    service.write, other_ops, payload.get("config_version"), note, True
+                )
+            summary["reload"] = await source_service.reload(platform)
+            return summary
+        except ConfigConflict as exc:
+            raise ApiError(
+                409, "version_conflict", "平台配置已被他人修改，请刷新后重试",
+                {"expected": exc.expected, "actual": exc.actual},
+            ) from exc
+        except ConfigInvalid as exc:
+            raise ApiError(400, "validation_failed", exc.message, {"errors": exc.errors}) from exc
+        except ConfigWriteError as exc:
+            raise ApiError(500, "write_failed", exc.message) from exc
+        except ValueError as exc:
+            raise ApiError(400, "bad_request", str(exc)) from exc
+
+    async def _remove_platform_source(self, action, payload: Dict[str, Any]):
+        """删除插件平台时直接移除 platform.yaml，不再改 models.yaml"""
+        platform = str(payload.get("platform") or "").strip()
+        if not platform:
+            return None
+        source_service = self.source_service_provider()
+        try:
+            await asyncio.to_thread(source_service.platform_file, platform)
+        except FileNotFoundError:
+            raise ApiError(404, "platform_not_found", f"平台配置不存在: {platform}") from None
+
+        note = f"Agent 确认动作: {action.kind}"
+        try:
+            summary = await asyncio.to_thread(
+                source_service.delete_platform_file, platform, note
+            )
+            summary["reload"] = await source_service.reload(platform)
+            return summary
+        except OSError as exc:
+            raise ApiError(500, "delete_failed", str(exc)) from exc
+
     async def approve_pending(self, action_id: str) -> Dict[str, Any]:
         action = self.pending.get(action_id)
         if action is None:
@@ -226,6 +310,21 @@ class AgentService:
             summary = await self._run_passthrough_action(action, payload)
             self.pending.pop(action_id)
             return {"ok": True, "action": action.to_dict(), "write": summary}
+
+        # 平台配置已内聚到插件目录，平台级动作优先写 platform.yaml
+        if action.kind == "remove_source":
+            summary = await self._remove_platform_source(action, payload)
+            if summary is not None:
+                self.pending.pop(action_id)
+                logger.info(f"Agent 动作已批准: {action.kind} {payload.get('platform') or ''}")
+                return {"ok": True, "action": action.to_dict(), "write": summary}
+
+        if action.kind in {"disable_source", "activate_source"}:
+            summary = await self._apply_platform_file_ops(action, payload)
+            if summary is not None:
+                self.pending.pop(action_id)
+                logger.info(f"Agent 动作已批准: {action.kind} {payload.get('platform') or ''}")
+                return {"ok": True, "action": action.to_dict(), "write": summary}
 
         service = self.config_service_provider()
         try:

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from openai_proxy.agent.service import AgentService
+from openai_proxy.core.api_errors import ApiError
 from openai_proxy.core.config_loader import ConfigSnapshot
 from openai_proxy.core.plugin_manager import PluginManager
 from openai_proxy.core.plugin_registry import PluginRegistry
@@ -43,6 +44,45 @@ class FakeSourceService:
 
     async def preview(self, payload):
         return {"ok": True, "preview": {"model_count": 1}}
+
+    def platform_file(self, platform):
+        # 默认没有平台文件，平台动作回退 models.yaml
+        raise FileNotFoundError(platform)
+
+    def apply_platform_file(self, platform, ops, version=None, note=""):
+        return {"valid": True, "changes": ops}
+
+    def delete_platform_file(self, platform, note=""):
+        return {"removed": True, "name": platform}
+
+    async def reload(self, platform):
+        return {"reloaded": True}
+
+
+class FakePlatformSourceService(FakeSourceService):
+    """带平台文件的假数据源服务"""
+
+    def __init__(self):
+        self.writes = []
+        self.deletes = []
+        self.reloads = []
+
+    def platform_file(self, platform):
+        if platform != "demo":
+            raise FileNotFoundError(platform)
+        return {"version": "pv1"}
+
+    def apply_platform_file(self, platform, ops, version=None, note=""):
+        self.writes.append({"platform": platform, "ops": ops, "version": version})
+        return {"valid": True, "changes": ops}
+
+    def delete_platform_file(self, platform, note=""):
+        self.deletes.append(platform)
+        return {"removed": True, "name": platform}
+
+    async def reload(self, platform):
+        self.reloads.append(platform)
+        return {"reloaded": True}
 
 
 class FakeFailover:
@@ -134,6 +174,114 @@ async def test_批准动作会写配置(service):
     assert result["ok"] is True
     assert result["write"]["reloaded"] is True
     assert agent.pending.get(action.id) is None
+
+
+@pytest.mark.unit
+async def test_批准停用平台时写平台文件(service):
+    agent, _ = service
+    fake = FakePlatformSourceService()
+    agent.source_service_provider = lambda: fake
+    action = agent.pending.create(
+        kind="disable_source",
+        summary="停用平台 demo",
+        payload={
+            "platform": "demo",
+            "config_version": "v1",
+            "ops": [{
+                "op": "set_platform_field",
+                "platform": "demo",
+                "field": "enabled",
+                "value": False,
+            }],
+        },
+    )
+
+    result = await agent.approve_pending(action.id)
+
+    assert result["write"]["valid"] is True
+    assert fake.writes == [{
+        "platform": "demo",
+        "ops": [{
+            "op": "set_platform_field",
+            "platform": "demo",
+            "field": "enabled",
+            "value": False,
+        }],
+        "version": "pv1",
+    }]
+    assert fake.reloads == ["demo"]
+    assert agent.pending.get(action.id) is None
+
+
+@pytest.mark.unit
+async def test_批准删除平台时删除平台文件(service):
+    agent, _ = service
+    fake = FakePlatformSourceService()
+    agent.source_service_provider = lambda: fake
+    action = agent.pending.create(
+        kind="remove_source",
+        summary="删除平台 demo",
+        payload={
+            "platform": "demo",
+            "config_version": "v1",
+            "ops": [{"op": "remove_platform", "platform": "demo"}],
+        },
+    )
+
+    result = await agent.approve_pending(action.id)
+
+    assert result["write"]["removed"] is True
+    assert fake.deletes == ["demo"]
+    assert fake.reloads == ["demo"]
+    assert agent.pending.get(action.id) is None
+
+
+@pytest.mark.unit
+async def test_平台文件缺失时停用动作不回退_models_yaml(service):
+    agent, _ = service
+    action = agent.pending.create(
+        kind="disable_source",
+        summary="停用平台 missing",
+        payload={
+            "platform": "missing",
+            "config_version": "v1",
+            "ops": [{
+                "op": "set_platform_field",
+                "platform": "missing",
+                "field": "enabled",
+                "value": False,
+            }],
+        },
+    )
+
+    with pytest.raises(ApiError) as exc:
+        await agent.approve_pending(action.id)
+
+    assert exc.value.status_code == 404
+    assert exc.value.code == "platform_not_found"
+    # 动作保留，修正后还能重试
+    assert agent.pending.get(action.id) is not None
+
+
+@pytest.mark.unit
+async def test_平台文件缺失时删除动作不回退_models_yaml(service):
+    agent, _ = service
+    action = agent.pending.create(
+        kind="remove_source",
+        summary="删除平台 missing",
+        payload={
+            "platform": "missing",
+            "config_version": "v1",
+            "ops": [{"op": "remove_platform", "platform": "missing"}],
+        },
+    )
+
+    with pytest.raises(ApiError) as exc:
+        await agent.approve_pending(action.id)
+
+    assert exc.value.status_code == 404
+    assert exc.value.code == "platform_not_found"
+    assert agent.pending.get(action.id) is not None
 
 
 @pytest.mark.unit

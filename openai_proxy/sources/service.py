@@ -92,6 +92,10 @@ class SourceService:
         """写回平台配置（保存后由调用方触发优雅重载）"""
         return self.platform_files.apply(platform_name, ops, version, note)
 
+    def delete_platform_file(self, platform_name: str, note: str = "") -> Dict[str, Any]:
+        """删除平台配置文件（先备份），用于 Agent 的删除平台动作"""
+        return self.platform_files.delete(platform_name, note)
+
     # ---------- 校验 ----------
 
     async def validate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
