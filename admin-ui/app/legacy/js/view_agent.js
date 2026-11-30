@@ -671,7 +671,7 @@ export async function renderAgent(root, ctx) {
         text: done ? (message.output || "(空)") : "等待返回…",
       }),
     ]);
-    return el("details", { class: "agent-tool-card", open: true }, [
+    return el("details", { class: "agent-tool-card" }, [
       el("summary", {}, [
         el("span", { class: "agent-tool-head" }, [
           el("span", { class: "agent-tool-name", text: `工具 · ${message.name || "tool"}` }),
