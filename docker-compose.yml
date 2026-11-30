@@ -4,14 +4,10 @@ services:
     container_name: ai-model-gateway
     ports:
       - "8000:8000"
+    # 整目录挂载：代码、配置、数据、虚拟环境、前端产物都落在宿主机
+    # 发布时更新目录代码后重启容器即可，不需要重新构建镜像
     volumes:
-      - ./models.yaml:/app/models.yaml
-      - ./.env:/app/.env:ro
-      - ./data:/app/data
-      - gateway-venv:/app/.venv
-      - gateway-tools:/app/.tools
-      - gateway-ui:/app/admin-ui/.output
-      - playwright-cache:/app/.cache/ms-playwright
+      - ./:/app
     restart: unless-stopped
     networks:
       - proxy-network
@@ -19,9 +15,3 @@ services:
 networks:
   proxy-network:
     driver: bridge
-
-volumes:
-  gateway-venv:
-  gateway-tools:
-  gateway-ui:
-  playwright-cache:

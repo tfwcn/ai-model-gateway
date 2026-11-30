@@ -1,57 +1,45 @@
-# Python
-__pycache__
+# 应用代码通过 volume 挂载，构建上下文只需要 Dockerfile。
+# 这里排除大目录、运行时数据和密钥，避免 build context 过大或泄露给 daemon。
+
+# 版本库与工具缓存
+.git
+.gitignore
+.github
+.pytest_cache
+.venv
+.tools
+.cache
+**/__pycache__
 *.pyc
 *.pyo
 *.pyd
-.Python
-env/
-venv/
-.venv/
-pip-log.txt
-pip-delete-this-directory.txt
 
-# Logs
+# 运行时目录与配置
 logs
-*.log
-
-# Data directories
-data/
-*.rdb
-*.aof
-
-# Environment variables
+data
+models.yaml
+models.yaml.*
+*.yaml.lock
 .env
+.env.*
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# Git
-.git/
-.gitignore
-
-# Docker
-docker-compose.yml
-Dockerfile
-.dockerignore
-
-# Documentation
-README.md
-LICENSE
-
-# Test files
-test_*.py
-*_test.py
-tests/
-
-# Other
-.DS_Store
-Thumbs.db
-# Nuxt
+# 前端依赖与构建产物
 admin-ui/node_modules
 admin-ui/.nuxt
 admin-ui/.output
 admin-ui/.data
 admin-ui/.cache
+
+# 测试与文档
+tests
+docs
+*.md
+
+# Docker 自身文件
+docker-compose.yml
+Dockerfile
+.dockerignore
+
+# 系统杂项
+.DS_Store
+Thumbs.db
